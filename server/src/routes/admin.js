@@ -7,6 +7,12 @@ import { requireAdmin } from '../middleware/admin.js';
 import { makeCode, formatCode } from '../services/codes.js';
 import { decideDestination } from '../services/approval.js';
 import { baseWire, adminWire, groupNames } from '../services/wire.js';
+import Notice from '../models/Notice.js';
+import { noticeWire } from './notice.js';
+import { notifyEveryone } from '../services/push.js';
+import { storage, usedMB as storageUsedMB, storageLimitMB } from '../services/storage.js';
+import { hasOwnRelay } from '../services/ice.js';
+import { config } from '../config.js';
 
 const OID = /^[a-f0-9]{24}$/;
 const validName = (s) => typeof s === 'string' && s.trim().length >= 1 && s.trim().length <= 40;
@@ -288,6 +294,61 @@ export default function adminRouter(io) {
       io.to(`user:${id}`).emit('session:end');
       adminsChanged();
       res.json({ ok: true });
+    })
+  );
+
+  // ---------- notice to everyone ----------
+
+  // The current notice (if any).
+  r.get(
+    '/notice',
+    wrap(async (req, res) => {
+      res.json({ notice: noticeWire(await Notice.findOne().sort({ createdAt: -1 }).lean()) });
+    })
+  );
+
+  // Send a notice. Everyone sees it as a pop-up when they open a chat. It replaces the previous notice.
+  r.post(
+    '/notice',
+    wrap(async (req, res) => {
+      const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      if (!text) return res.status(400).json({ error: 'Write the notice first' });
+      if (text.length > 600) return res.status(400).json({ error: 'Keep the notice under 600 characters' });
+      await Notice.deleteMany({});
+      const n = await Notice.create({ text, by: req.userId });
+      const wire = noticeWire(n.toObject());
+      io.emit('notice', wire); // people who have ChatX open get it now (they see the pop-up when they open a chat)
+      notifyEveryone(io, { t: 'notice' }, req.userId); // everyone else gets a push, if they turned notifications on
+      res.status(201).json({ notice: wire });
+    })
+  );
+
+  // Take the notice away.
+  r.delete(
+    '/notice',
+    wrap(async (req, res) => {
+      await Notice.deleteMany({});
+      io.emit('notice', null);
+      res.json({ ok: true });
+    })
+  );
+
+  // ---------- storage ----------
+
+  // How full the database is, how much of it is files, and whether calls have a proper relay.
+  r.get(
+    '/storage',
+    wrap(async (req, res) => {
+      const [files, usedMB] = await Promise.all([storage.usage(), storageUsedMB()]);
+      res.json({
+        driver: storage.name,
+        fileCount: files.files,
+        filesMB: Math.round((files.bytes / 1048576) * 10) / 10,
+        usedMB: usedMB == null ? null : Math.round(usedMB * 10) / 10,
+        limitMB: storageLimitMB(),
+        maxFileMB: config.maxFileMB,
+        relay: hasOwnRelay(),
+      });
     })
   );
 

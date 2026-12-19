@@ -7,9 +7,11 @@ import App from './App.jsx';
 import { applyTheme, getSavedTheme } from './theme.js';
 import './index.css';
 import { registerServiceWorker } from './push.js';
+import { startShield } from './shield.js';
 
 applyTheme(getSavedTheme()); // before the first paint, so there is no flash of the wrong look
 
 createRoot(document.getElementById('root')).render(<App />);
 
 registerServiceWorker();
+startShield();

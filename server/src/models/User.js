@@ -32,6 +32,12 @@ export const messageSchema = new Schema({
   pinned: { type: Boolean, default: false },
   pinnedAt: { type: Date, default: null },
   unsent: { type: Boolean, default: false },
+  fileGone: { type: Boolean, default: false }, // the receiver downloaded the file and it was removed from storage
+  editedAt: { type: Date, default: null }, // the sender fixed the text (allowed for 5 minutes)
+  // Disappearing messages. ttl is the chat's setting when the message was sent: 0 = off, -1 = gone once seen and left,
+  // otherwise milliseconds after it was first seen. expireAt is when the server deletes it (see services/vanish.js).
+  ttl: { type: Number, default: 0 },
+  expireAt: { type: Date, default: null },
   reactions: { type: [reactionSchema], default: [] },
 });
 
@@ -69,10 +75,13 @@ const userSchema = new Schema(
       type: [new Schema({ endpoint: { type: String, maxlength: 1000 }, p256dh: { type: String, maxlength: 200 }, auth: { type: String, maxlength: 100 }, addedAt: { type: Date, default: Date.now } }, { _id: false })],
       default: [],
     },
+    noticeSeen: { type: String, default: '' }, // id of the last admin notice this person closed
     pinnedChats: { type: [Schema.Types.ObjectId], default: [] }, // friends this user pinned to the top of their list
     messages: { type: [messageSchema], default: [] },
   },
   { timestamps: true }
 );
+
+userSchema.index({ 'messages.expireAt': 1 }, { sparse: true }); // lets the sweeper find expired messages quickly
 
 export default mongoose.model('User', userSchema);

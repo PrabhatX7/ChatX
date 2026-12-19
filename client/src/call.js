@@ -16,6 +16,7 @@
 export const RING_MS = 45_000; // how long a call rings before it counts as missed
 export const DROP_MS = 10_000; // how long a flaky connection may stay down before that person is dropped
 export const LINK_MS = 20_000; // how long a direct link to a person who was already in the call may take to connect
+export const CONNECT_MS = 30_000; // how long a first connection may take once the call was answered
 export const LINGER_MS = 2_000; // how long "call ended" stays on screen
 export const MAX_PEOPLE = 6; // people in one call, including you
 
@@ -31,6 +32,7 @@ export const REASONS = {
   unavailable: 'Not available right now',
   missed: 'Nobody answered',
   failed: 'The connection was lost',
+  timeout: "Couldn't connect. One of you may be on a network that blocks calls. Try Wi-Fi or mobile data on both sides.",
   ended: 'Call ended',
   denied: 'Camera or microphone is blocked. Allow it in your browser and try again.',
 };
@@ -64,6 +66,7 @@ export class CallManager {
     this.state = null;
     this.links = new Map(); // peerId -> { id, pc, pendingIce, stream, status, invited, offerer, startedAt }
     this.timers = {};
+    this._ice = null; // the list of STUN/TURN servers, fetched once per call
   }
 
   /* ----- state helpers ----- */
@@ -126,6 +129,17 @@ export class CallManager {
     return l;
   }
 
+  // Fetch the relay servers once, as early as possible (while it is still ringing), and reuse them for every link.
+  _iceServers() {
+    if (!this._ice) {
+      this._ice = Promise.resolve()
+        .then(() => this.d.getIceServers())
+        .then((l) => (Array.isArray(l) ? l : []))
+        .catch(() => []);
+    }
+    return this._ice;
+  }
+
   _send(to, type, extra = {}) {
     const s = this.state;
     if (!s) return;
@@ -162,6 +176,8 @@ export class CallManager {
     this.links.clear();
     this._link(peerId, { invited: true, offerer: true });
     this.state = this._fresh({ callId, peerId, video: Boolean(video), dir: 'out' });
+    this._ice = null;
+    this._iceServers();
     this._publish();
     try {
       const { stream, canFlip } = await this._gotMedia(video);
@@ -206,6 +222,7 @@ export class CallManager {
     this._set({ phase: 'connecting' });
     const first = this.links.get(s.peerId);
     if (first) first.status = 'connecting';
+    this._timer(`link:${s.peerId}`, () => this._removeLink(s.peerId, 'timeout', true), CONNECT_MS);
     this._publish();
     try {
       const { stream, canFlip } = await this._gotMedia(s.video);
@@ -297,6 +314,8 @@ export class CallManager {
       this.links.clear();
       this._link(msg.from, {});
       this.state = this._fresh({ callId: msg.callId, peerId: msg.from, video: msg.video === true, dir: 'in' });
+      this._ice = null;
+      this._iceServers();
       this._publish();
       this._timer('ring', () => this._finish('missed', false), RING_MS);
       return;
@@ -324,6 +343,7 @@ export class CallManager {
           if (!l || !l.invited || l.status !== 'ringing') return;
           this._untimer(`ring:${from}`);
           l.status = 'connecting';
+          this._timer(`link:${from}`, () => this._removeLink(from, 'timeout', true), CONNECT_MS);
           if (this.state.phase === 'ringing') this._set({ phase: 'connecting' });
           else this._publish();
           // Someone added to a call that already has people in it: the others connect to them too.
@@ -408,16 +428,11 @@ export class CallManager {
   async _makePeer(id) {
     const l = this.links.get(id);
     if (!l) return;
-    let iceServers = [];
-    try {
-      iceServers = await this.d.getIceServers();
-    } catch {
-      /* fall back to no servers: works on the same network */
-    }
+    const iceServers = await this._iceServers(); // [] when it could not be fetched: works on the same network only
     if (!this.busy || !this.links.has(id)) return;
-    const pc = this.d.createPeer({ iceServers });
+    const pc = this.d.createPeer({ iceServers, iceCandidatePoolSize: 2 });
     l.pc = pc;
-    l.pendingIce = [];
+    // (pendingIce is NOT reset here: candidates that arrived while we were getting ready must be kept.)
     const stream = this.state.localStream;
     stream?.getTracks().forEach((t) => pc.addTrack(t, stream));
 
@@ -447,8 +462,60 @@ export class CallManager {
         this._removeLink(id, 'failed', true);
       } else if (st === 'disconnected') {
         this._timer(`drop:${id}`, () => this._removeLink(id, 'failed', true), DROP_MS);
+        this._restartIce(l); // try another network path before giving up
       }
     };
+  }
+
+  // The network changed (Wi-Fi to mobile data, a short drop): ask for fresh paths. Only the side that made the first
+  // offer starts it; the other side answers like any other offer.
+  async _restartIce(l) {
+    if (!l.offerer || !l.pc || l.restarting) return;
+    l.restarting = true;
+    try {
+      const offer = await l.pc.createOffer({ iceRestart: true });
+      await l.pc.setLocalDescription(offer);
+      await this._sendSecret(l.id, 'offer', { type: offer.type, sdp: offer.sdp });
+    } catch {
+      /* the drop timer decides */
+    } finally {
+      l.restarting = false;
+    }
+  }
+
+  /**
+   * The camera picture can stop by itself (the phone gave the camera to another app, or the page was in the background).
+   * Call this when the page comes back to the front: if the camera track ended, get a new one and hand it to everyone.
+   */
+  async recoverCamera() {
+    const s = this.state;
+    if (!this.busy || !s.video || !s.localStream || !this.d.getVideo) return false;
+    const old = s.localStream.getVideoTracks()[0];
+    if (old && old.readyState !== 'ended') return false;
+    let next;
+    try {
+      next = await this.d.getVideo(s.facing);
+    } catch {
+      return false;
+    }
+    const track = next?.getVideoTracks?.()[0];
+    if (!track || !this.busy) {
+      next?.getTracks?.().forEach((t) => t.stop());
+      return false;
+    }
+    track.enabled = !this.state.camOff;
+    for (const l of this.links.values()) {
+      const sender = l.pc?.getSenders?.().find((x) => x.track?.kind === 'video' || (!x.track && l.pc.getTransceivers?.().length));
+      try {
+        await sender?.replaceTrack(track);
+      } catch {
+        /* keep going */
+      }
+    }
+    if (old) this.state.localStream.removeTrack?.(old);
+    this.state.localStream.addTrack?.(track);
+    this._set({ localStream: this.state.localStream });
+    return true;
   }
 
   async _flushIce(l) {
@@ -478,7 +545,7 @@ export class CallManager {
     if (tell) this._send(id, 'end');
     // An unanswered incoming call that the caller cancels is a missed call.
     const unanswered = l.status === 'ringing' && !l.invited;
-    this._reportLink(l, l.startedAt ? 'ended' : unanswered ? 'missed' : hint === 'failed' ? 'missed' : hint);
+    this._reportLink(l, l.startedAt ? 'ended' : unanswered ? 'missed' : hint === 'failed' || hint === 'timeout' ? 'missed' : hint);
     this._closeLink(l);
     this.links.delete(id);
     if (this.links.size === 0) {
@@ -522,6 +589,7 @@ export class CallManager {
   _drop() {
     this._teardown();
     this.state = null;
+    this._ice = null;
     this.d.onChange(null);
   }
 

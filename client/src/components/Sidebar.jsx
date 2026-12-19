@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { notificationPermission } from '../notify.js';
-import { enablePush } from '../push.js';
+import { enablePush, pushState } from '../push.js';
 import { ActivityLabel } from './Ticks.jsx';
 import Logo from './Logo.jsx';
 
@@ -22,6 +22,14 @@ export default function Sidebar({
   onLogout,
 }) {
   const [perm, setPerm] = useState(notificationPermission());
+  const [ps, setPs] = useState('on'); // 'on' | 'off' | 'blocked' | 'unsupported'
+  useEffect(() => {
+    let ok = true;
+    pushState().then((v) => ok && setPs(v));
+    return () => {
+      ok = false;
+    };
+  }, [perm]);
   const iAmAdmin = me.role === 'admin';
   const iAmGuest = me.role === 'guest';
 
@@ -136,16 +144,17 @@ export default function Sidebar({
         </button>
       )}
 
-      {perm === 'default' && (
+      {ps === 'off' && (
         <button className="btn wide perm-note" onClick={async () => {
             await enablePush();
             setPerm(notificationPermission());
+            setPs(await pushState());
           }}
         >
           🔔 Turn on notifications
         </button>
       )}
-      {perm === 'denied' && (
+      {ps === 'blocked' && (
         <p className="hint perm-note">🔕 Pop-ups are blocked in your browser settings.</p>
       )}
 

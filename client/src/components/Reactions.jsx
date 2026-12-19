@@ -8,12 +8,12 @@ const MORE = [
 ];
 
 /** Emoji row shown when you react to a message. `mine` is the emoji you already used (tap it again to remove). */
-export default function EmojiPicker({ mine, onPick }) {
+export default function EmojiPicker({ mine, onPick, quick = QUICK }) {
   const [more, setMore] = useState(false);
   return (
     <div className="emoji-picker">
       <div className="emoji-row">
-        {QUICK.map((e) => (
+        {quick.map((e) => (
           <button key={e} className={`emoji ${mine === e ? 'on' : ''}`} onClick={() => onPick(e)} aria-label={`React ${e}`}>
             {e}
           </button>

@@ -61,6 +61,13 @@ export const api = {
   unsend: (peerId, id) => request(`/messages/${peerId}/${id}`, { method: 'DELETE' }),
   react: (peerId, id, body) => request(`/messages/${peerId}/${id}/react`, { method: 'PUT', json: body }),
   pin: (peerId, id, pinned) => request(`/messages/${peerId}/${id}/pin`, { method: 'PUT', json: { pinned } }),
+  edit: (peerId, id, body) => request(`/messages/${peerId}/${id}/edit`, { method: 'PUT', json: body }),
+  left: (peerId) => request(`/messages/${peerId}/left`, { method: 'POST', json: {} }),
+  chatSettings: () => request('/chats/settings'),
+  setChatTtl: (peerId, ttl) => request(`/chats/${peerId}/settings`, { method: 'PUT', json: { ttl } }),
+  notice: () => request('/notice'),
+  noticeSeen: (id) => request('/notice/seen', { method: 'POST', json: { id } }),
+  pushStatus: () => request('/push/status'),
   deleteChat: (peerId) => request(`/messages/${peerId}`, { method: 'DELETE' }),
   block: (peerId, blocked) => request(`/users/block/${peerId}`, { method: 'PUT', json: { blocked } }),
   myGroups: () => request('/users/me/groups'),
@@ -75,6 +82,10 @@ export const api = {
   pinChat: (peerId, pinned) => request(`/users/pins/${peerId}`, { method: 'PUT', json: { pinned } }),
 
   // Admin only (the server checks the role on every call).
+  adminNotice: () => request('/admin/notice'),
+  sendNotice: (text) => request('/admin/notice', { method: 'POST', json: { text } }),
+  clearNotice: () => request('/admin/notice', { method: 'DELETE' }),
+  adminStorage: () => request('/admin/storage'),
   adminGroups: () => request('/admin/groups'),
   createGroup: (name, isPrivate = false) =>
     request('/admin/groups', { method: 'POST', json: { name, private: isPrivate } }),
@@ -96,15 +107,17 @@ export const api = {
   updateGroup: (id, patch) => request(`/admin/groups/${id}`, { method: 'PATCH', json: patch }),
   deleteGroup: (id) => request(`/admin/groups/${id}`, { method: 'DELETE' }),
 
-  // XHR (not fetch) so we can report upload progress.
-  uploadFile(blob, onProgress) {
+  // One encrypted part of a file. XHR (not fetch) so we can report progress inside the part.
+  uploadPart(bytes, { id, n, of, size }, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/files');
+      const q = new URLSearchParams({ n: String(n), of: String(of) });
+      if (id) q.set('id', id);
+      if (size != null) q.set('size', String(size));
+      xhr.open('POST', `/api/files/part?${q}`);
       if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) onProgress?.(Math.round((e.loaded / e.total) * 100));
-      };
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded);
       xhr.onload = () => {
         let data = {};
         try {
@@ -113,17 +126,40 @@ export const api = {
           /* non-JSON error page */
         }
         if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-        else reject(new Error(data.error || `Upload failed (${xhr.status})`));
+        else {
+          const err = new Error(data.error || `Upload failed (${xhr.status})`);
+          err.status = xhr.status;
+          reject(err);
+        }
       };
-      xhr.onerror = () => reject(new Error('Network error during upload'));
-      const form = new FormData();
-      form.append('file', blob, 'blob');
-      xhr.send(form);
+      xhr.onerror = () => {
+        const err = new Error('Network error during upload');
+        err.network = true;
+        reject(err);
+      };
+      xhr.send(bytes);
     });
   },
 
-  async downloadFile(fileId) {
-    const res = await request(`/files/${fileId}`, { raw: true });
+  fileInfo: (fileId) => request(`/files/${fileId}`),
+  async downloadPart(fileId, n) {
+    const res = await request(`/files/${fileId}/${n}`, { raw: true });
     return res.arrayBuffer();
   },
+  fileTaken: (peerId, msgId) => request(`/messages/${peerId}/${msgId}/file-taken`, { method: 'POST', json: {} }),
 };
+
+/** Tell the server you left a chat even while the page is closing (a normal request would be cancelled). */
+export function leftBeacon(peerId) {
+  if (!token) return;
+  try {
+    fetch(`/api/messages/${peerId}/left`, {
+      method: 'POST',
+      keepalive: true,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    }).catch(() => {});
+  } catch {
+    /* nothing more to do */
+  }
+}

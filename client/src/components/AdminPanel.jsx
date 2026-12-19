@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
+import AdminExtras from './AdminExtras.jsx';
 
 /**
  * Admin only: create groups (folders), each with its own sign-up code, and see who is in each one.
@@ -252,6 +253,8 @@ export default function AdminPanel({
           Each group has its own code. People who join with it see each other and you. A <strong>private</strong> code
           makes one-to-one chats with you only. New sign-ups wait below until you approve them.
         </p>
+
+        <AdminExtras />
 
         {requests.length > 0 && (
           <article className="group-card pending-card">

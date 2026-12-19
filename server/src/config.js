@@ -45,8 +45,31 @@ export const config = {
     credential: (process.env.TURN_CREDENTIAL || '').trim(),
   },
 
+  // Ready-made relay from Metered (free plan: 20 GB a month): the app name (like chatx.metered.live) and its API key.
+  metered: {
+    domain: (process.env.METERED_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, ''),
+    apiKey: (process.env.METERED_API_KEY || '').trim(),
+  },
+
   clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
-  maxFileMB: Number(process.env.MAX_FILE_MB) || 100,
+  // Where encrypted files are kept: 'gridfs' (inside your MongoDB database, survives restarts and redeploys; the default)
+  // or 'disk' (a folder on the server; on free hosting it is wiped on every restart).
+  storage: ['disk', 'b2'].includes((process.env.STORAGE || '').trim().toLowerCase()) ? (process.env.STORAGE || '').trim().toLowerCase() : 'gridfs',
+  // Size of the database in MB (Atlas free M0 = 512). Uploads stop a little before it is full (database storage only).
+  storageLimitMB: Number(process.env.STORAGE_LIMIT_MB) || 512,
+  // Backblaze B2 (STORAGE=b2): files live in a private bucket, only encrypted bytes. Free tier = 10 GB.
+  b2: {
+    endpoint: (process.env.B2_ENDPOINT || '').trim().replace(/\/+$/, ''),
+    keyId: (process.env.B2_KEY_ID || '').trim(),
+    appKey: (process.env.B2_APP_KEY || '').trim(),
+    bucket: (process.env.B2_BUCKET || '').trim(),
+    limitMB: Number(process.env.B2_LIMIT_MB) || 9500,
+  },
+  // The biggest file one person can send. B2: 800 MB by default. Database or disk storage: 25 MB.
+  // (Keep the same number in MAX_FILE_MB in client/src/components/ChatWindow.jsx.)
+  maxFileMB: Number(process.env.MAX_FILE_MB) || ((process.env.STORAGE || '').trim().toLowerCase() === 'b2' ? 800 : 25),
+  // When the person who RECEIVED a file presses Download, the file is removed from storage afterwards (frees space).
+  deleteAfterDownload: !/^(0|false|no|off)$/i.test((process.env.DELETE_AFTER_DOWNLOAD || 'true').trim()),
   // Where encrypted uploads are kept. On a host with a persistent disk, point this at the disk (for example /var/data/uploads).
   uploadDir: process.env.UPLOAD_DIR ? path.resolve(process.env.UPLOAD_DIR) : path.resolve(__dirname, '../uploads'),
   // How many proxies sit in front of the server (1 = just the host, 2 = Cloudflare in front of the host).

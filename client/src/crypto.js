@@ -158,3 +158,26 @@ export async function fingerprint(publicKeyA, publicKeyB) {
     .match(/.{4}/g)
     .join(' ');
 }
+
+/* ---------- big files: encrypted in parts of 4 MB ---------- */
+
+export const PART_BYTES = 4 * 1024 * 1024;
+export const partCount = (size) => Math.max(1, Math.ceil(size / PART_BYTES));
+
+// The part number and the total number are inside the authenticated data, so parts cannot be swapped, reordered or cut short.
+const partAad = (aad, i, n) => enc.encode(`${aad}#${i}/${n}`);
+
+/** Encrypt part i of n. Returns iv (12 bytes) + ciphertext as one array. */
+export async function encryptPart(key, buffer, aad, i, n) {
+  const iv = newIv();
+  const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: partAad(aad, i, n) }, key, buffer));
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv, 0);
+  out.set(ct, iv.length);
+  return out;
+}
+
+export async function decryptPart(key, bytes, aad, i, n) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12), additionalData: partAad(aad, i, n) }, key, buf.slice(12)));
+}

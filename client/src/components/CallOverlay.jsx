@@ -6,10 +6,14 @@ const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 
 
 // Plays a MediaStream in an element (React cannot set srcObject through props).
 function useStream(ref, stream) {
+  // Runs after every render on purpose: the <video> element can be replaced (camera switched off and on, call minimised
+  // and opened again) while the stream stays the same, and a new element starts out black until it is given the stream.
   useEffect(() => {
     const el = ref.current;
-    if (el && el.srcObject !== stream) el.srcObject = stream || null;
-  }, [ref, stream]);
+    if (!el) return;
+    if (el.srcObject !== (stream || null)) el.srcObject = stream || null;
+    if (stream && el.paused) el.play?.().catch(() => {});
+  });
 }
 
 // One person in the call. The <video> is always there (it carries the sound too), it is only drawn when there is a picture.

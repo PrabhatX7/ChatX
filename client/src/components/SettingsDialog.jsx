@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import ThemePicker from './ThemePicker.jsx';
-import { enablePush, disablePush, pushState, isIOS, isInstalledApp } from '../push.js';
+import { enablePush, disablePush, pushState, isIOS, isInstalledApp, diagnosePush } from '../push.js';
 
 // Settings: your colour, and (for members) the groups you are in, with a box to join another group by its code.
 export default function SettingsDialog({ me, theme, onTheme, onClose }) {
@@ -14,6 +14,13 @@ export default function SettingsDialog({ me, theme, onTheme, onClose }) {
   const [push, setPush] = useState('…'); // 'on' | 'off' | 'blocked' | 'unsupported' | '…'
   const [pushNote, setPushNote] = useState('');
   const [pushBusy, setPushBusy] = useState(false);
+  const [diag, setDiag] = useState(null);
+
+  async function check() {
+    setPushBusy(true);
+    setDiag(await diagnosePush(api));
+    setPushBusy(false);
+  }
 
   useEffect(() => {
     let ok = true;
@@ -44,8 +51,14 @@ export default function SettingsDialog({ me, theme, onTheme, onClose }) {
   async function sendTest() {
     setPushBusy(true);
     try {
-      const { sent } = await api.pushTest();
-      setPushNote(sent ? 'Test sent. It should pop up in a few seconds (close or minimise ChatX to see it).' : 'No device is registered yet. Turn notifications on first.');
+      const { sent, devices, failed } = await api.pushTest();
+      setPushNote(
+        sent
+          ? `Test sent to ${sent} of ${devices} device${devices === 1 ? '' : 's'}. It pops up in a few seconds if ChatX is closed or minimised.`
+          : devices
+            ? `The push service refused it (${(failed || []).join(', ') || 'error'}). Turn notifications off and on again here.`
+            : 'No device is registered yet. Turn notifications on first.'
+      );
     } catch (err) {
       setPushNote(err.message || 'Could not send a test');
     }
@@ -138,6 +151,20 @@ export default function SettingsDialog({ me, theme, onTheme, onClose }) {
                 </button>
               )}
             </div>
+            <div className="push-actions">
+              <button className="btn small" onClick={check} disabled={pushBusy}>
+                Check notifications
+              </button>
+            </div>
+            {diag && (
+              <ul className="diag">
+                {diag.map((d, i) => (
+                  <li key={i} className={d.ok ? 'ok' : 'bad'}>
+                    {d.ok ? '✔' : '✖'} {d.text}
+                  </li>
+                ))}
+              </ul>
+            )}
             {pushNote && (
               <p className="notice" role="status">
                 {pushNote}

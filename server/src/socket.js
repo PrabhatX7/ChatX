@@ -34,7 +34,11 @@ export function createSocket(httpServer) {
   io.isVisible = (userId) => {
     const room = io.sockets.adapter.rooms.get(`user:${userId}`);
     if (!room) return false;
-    for (const sid of room) if (io.sockets.sockets.get(sid)?.visible) return true;
+    for (const sid of room) {
+      const sk = io.sockets.sockets.get(sid);
+      // A tab that stopped reporting (phone locked, tab frozen) no longer counts as "looking".
+      if (sk?.visible && Date.now() - (sk.visibleAt || 0) < 40000) return true;
+    }
     return false;
   };
 
@@ -117,6 +121,7 @@ export function createSocket(httpServer) {
     socket.visible = false;
     socket.on('visible', (v) => {
       socket.visible = v === true;
+      socket.visibleAt = Date.now();
     });
     socket.on('ready', () => {
       for (const inv of ringing.takeUndelivered(id)) {

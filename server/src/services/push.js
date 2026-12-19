@@ -106,6 +106,9 @@ export async function initPush() {
  * Send a notification to every device of one person. Never throws.
  * payload: { t: 'msg' | 'call' | 'cancel' | 'test', ... } (small, no message text).
  */
+const lastResult = new Map(); // userId -> { at, sent, failed: [status codes] } (kept in memory, for the "check notifications" screen)
+export const lastPushResult = (userId) => lastResult.get(String(userId)) || null;
+
 export async function sendPush(userId, payload, { ttl = 3600, urgency = 'high' } = {}) {
   if (!sender) return 0;
   try {
@@ -113,6 +116,7 @@ export async function sendPush(userId, payload, { ttl = 3600, urgency = 'high' }
     if (!subs.length) return 0;
     const body = JSON.stringify(payload);
     let sent = 0;
+    const failed = [];
     await Promise.all(
       subs.map(async (s) => {
         try {
@@ -125,9 +129,11 @@ export async function sendPush(userId, payload, { ttl = 3600, urgency = 'high' }
           } else {
             console.warn('push failed:', err?.statusCode || err?.message);
           }
+          failed.push(err?.statusCode || 'error');
         }
       })
     );
+    lastResult.set(String(userId), { at: Date.now(), sent, failed });
     return sent;
   } catch (err) {
     console.warn('push error:', err.message);
@@ -147,4 +153,23 @@ export async function notifyAdmin(io, payload) {
   } catch {
     /* a missed pop-up is not worth failing the request */
   }
+}
+
+/** Push to everyone who turned notifications on and is not looking at ChatX right now (except `exceptId`). */
+export async function notifyEveryone(io, payload, exceptId) {
+  try {
+    const { default: User } = await import('../models/User.js');
+    const people = await User.find({ 'pushSubs.0': { $exists: true }, _id: { $ne: exceptId } }, '_id').lean();
+    for (const p of people) {
+      if (io.isVisible(String(p._id))) continue;
+      await sendPush(p._id, payload, { ttl: 86400 });
+    }
+  } catch {
+    /* a missed pop-up is not worth failing the request */
+  }
+}
+
+/** How many devices of this person are registered. */
+export async function deviceCount(userId) {
+  return (await store.subsOf(userId)).length;
 }

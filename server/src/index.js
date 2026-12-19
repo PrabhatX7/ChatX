@@ -16,10 +16,13 @@ import adminRouter from './routes/admin.js';
 import callsRouter from './routes/calls.js';
 import guestRouter from './routes/guest.js';
 import pushRouter from './routes/push.js';
+import chatsRouter from './routes/chats.js';
+import noticeRouter from './routes/notice.js';
+import { initStorage, storage } from './services/storage.js';
+import { startVanishJobs } from './services/vanish.js';
 import { initPush } from './services/push.js';
 import { bootstrap } from './services/bootstrap.js';
 
-fs.mkdirSync(config.uploadDir, { recursive: true });
 
 const app = express();
 const server = http.createServer(app);
@@ -38,6 +41,7 @@ app.use(
         mediaSrc: ["'self'", 'blob:'],
         connectSrc: ["'self'", 'ws:', 'wss:'],
         objectSrc: ["'none'"],
+        frameSrc: ["'self'", 'blob:'],
         frameAncestors: ["'none'"],
         upgradeInsecureRequests: null,
       },
@@ -66,6 +70,8 @@ app.use('/api/users', usersRouter(io));
 app.use('/api/admin', adminRouter(io));
 app.use('/api/calls', callsRouter);
 app.use('/api/push', pushRouter());
+app.use('/api/chats', chatsRouter(io));
+app.use('/api/notice', noticeRouter());
 app.use('/api/messages', messagesRouter(io));
 app.use('/api/files', filesRouter);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
@@ -105,7 +111,16 @@ try {
   process.exit(1);
 }
 
+try {
+  await initStorage();
+  console.log(`File storage: ${storage.name}`);
+} catch (err) {
+  // The app still starts (messages work); uploads will report the problem.
+  console.error('File storage could not start:', err.message);
+}
 await initPush();
+
+startVanishJobs(io);
 
 server.listen(config.port, () => {
   console.log(`ChatX server listening on http://localhost:${config.port}`);

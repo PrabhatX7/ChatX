@@ -2,7 +2,7 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import User from '../models/User.js';
 import { requireAuth, noGuests, wrap } from '../middleware/auth.js';
-import { cleanSubscription, okEndpoint, pushPublicKey, pushReady, sendPush, MAX_SUBS } from '../services/push.js';
+import { cleanSubscription, okEndpoint, pushPublicKey, pushReady, sendPush, MAX_SUBS, deviceCount, lastPushResult } from '../services/push.js';
 
 const limiter = rateLimit({ windowMs: 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many tries. Wait a minute.' } });
 
@@ -12,6 +12,14 @@ export default function pushRouter() {
 
   // The public key the browser needs to subscribe.
   r.get('/key', (req, res) => res.json({ enabled: pushReady(), key: pushPublicKey() }));
+
+  // For the "check notifications" screen: is the server ready, and how many of my devices are registered?
+  r.get(
+    '/status',
+    wrap(async (req, res) => {
+      res.json({ enabled: pushReady(), devices: await deviceCount(req.userId), last: lastPushResult(req.userId) });
+    })
+  );
 
   // Save this device. Calling it again with the same endpoint just refreshes it.
   r.post(
@@ -41,8 +49,9 @@ export default function pushRouter() {
   r.post(
     '/test',
     wrap(async (req, res) => {
+      const devices = await deviceCount(req.userId);
       const sent = await sendPush(req.userId, { t: 'test' }, { ttl: 60 });
-      res.json({ sent });
+      res.json({ sent, devices, failed: lastPushResult(req.userId)?.failed || [] });
     })
   );
 

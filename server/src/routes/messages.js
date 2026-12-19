@@ -1,11 +1,12 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Router } from 'express';
 import mongoose from 'mongoose';
-import { modelForCaller, modelOf, fileInUse } from '../services/accounts.js';
-import { config } from '../config.js';
+import { modelForCaller, modelOf } from '../services/accounts.js';
 import { requireAuth, wrap } from '../middleware/auth.js';
-import { markSeen, updateMessageEverywhere, updateEach } from '../services/receipts.js';
+import { markSeen, markLeft, updateMessageEverywhere, updateEach, UNSEEN_CAP_MS } from '../services/receipts.js';
+import { storage, removeFile } from '../services/storage.js';
+import { config } from '../config.js';
+import { removeFilesIfOrphaned } from '../services/blobs.js';
+import ChatSetting, { pairOf } from '../models/ChatSetting.js';
 import { mayChat } from '../services/pairs.js';
 import { sendPush } from '../services/push.js';
 
@@ -13,6 +14,9 @@ const { ObjectId } = mongoose.Types;
 const OID = /^[a-f0-9]{24}$/;
 const FILE_ID = /^[a-f0-9]{32}$/;
 const B64 = /^[A-Za-z0-9+/=]+$/;
+
+// A sent message can be edited for this long.
+export const EDIT_WINDOW_MS = 5 * 60 * 1000;
 
 const toWire = (m) => {
   const base = {
@@ -22,12 +26,16 @@ const toWire = (m) => {
     createdAt: m.createdAt,
     deliveredAt: m.deliveredAt || null,
     seenAt: m.seenAt || null,
+    ttl: m.ttl || 0,
+    expireAt: m.expireAt || null,
   };
   // An unsent message keeps only its place in the timeline; the ciphertext is already gone.
   if (m.unsent) return { ...base, unsent: true, iv: '', ct: '', fileId: null, pinned: false, pinnedAt: null, reactions: [] };
   return {
     ...base,
     unsent: false,
+    editedAt: m.editedAt || null,
+    fileGone: Boolean(m.fileGone),
     iv: m.iv,
     ct: m.ct,
     fileId: m.fileId || null,
@@ -36,15 +44,6 @@ const toWire = (m) => {
     reactions: (m.reactions || []).map((r) => ({ by: String(r.by), iv: r.iv, ct: r.ct })),
   };
 };
-
-// A blob can be deleted from disk once no one's document points at it any more.
-async function removeFilesIfOrphaned(fileIds) {
-  for (const id of fileIds) {
-    if (!id || !FILE_ID.test(id)) continue;
-    if (await fileInUse(id)) continue;
-    await fs.promises.rm(path.join(config.uploadDir, id), { force: true });
-  }
-}
 
 export default function messagesRouter(io) {
   const r = Router();
@@ -120,12 +119,17 @@ export default function messagesRouter(io) {
       if (typeof ct !== 'string' || ct.length > 100000 || !B64.test(ct)) return res.status(400).json({ error: 'Bad message' });
       if (fileId !== null && (typeof fileId !== 'string' || !FILE_ID.test(fileId)))
         return res.status(400).json({ error: 'Bad file reference' });
-      if (fileId && !fs.existsSync(path.join(config.uploadDir, fileId)))
+      if (fileId && !(await storage.exists(fileId)))
         return res.status(400).json({ error: 'Attachment was not uploaded' });
       const PeerModel = await modelOf(peerId);
       if (!PeerModel) return res.status(404).json({ error: 'User not found' });
       // Groups: members can only message their own group and the admin; the admin can message anyone.
       if (!(await mayChat(req.userId, peerId))) return res.status(403).json({ error: 'You cannot message this user' });
+
+      // The chat's disappearing-messages setting is written onto the message, so changing it later does not touch old ones.
+      const [a, b] = pairOf(req.userId, peerId);
+      const setting = await ChatSetting.findOne({ a, b }, 'ttl').lean();
+      const ttl = setting?.ttl || 0;
 
       const now = new Date();
       const base = {
@@ -142,6 +146,9 @@ export default function messagesRouter(io) {
         pinned: false,
         pinnedAt: null,
         unsent: false,
+        ttl,
+        // Until it is seen, a message in a disappearing chat is kept at most a week.
+        expireAt: ttl ? new Date(now.getTime() + UNSEEN_CAP_MS) : null,
         reactions: [],
       };
       await Promise.all([
@@ -175,6 +182,59 @@ export default function messagesRouter(io) {
       if (!(await mayChat(req.userId, peerId))) return res.json({ ids: [], seenAt: null });
       const out = await markSeen(io, req.userId, peerId);
       res.json(out);
+    })
+  );
+
+  // You closed this chat: messages set to "gone once seen and left" that you have seen now disappear.
+  r.post(
+    '/:peerId/left',
+    wrap(async (req, res) => {
+      const { peerId } = req.params;
+      if (!OID.test(peerId)) return res.status(400).json({ error: 'Bad id' });
+      res.json({ gone: await markLeft(req.userId, peerId) });
+    })
+  );
+
+  // Edit the text of your own message, within five minutes of sending it. The browser re-encrypts the new text.
+  r.put(
+    '/:peerId/:msgId/edit',
+    wrap(async (req, res) => {
+      const m = await findMine(req, res);
+      if (!m) return;
+      if (String(m.from) !== req.userId) return res.status(403).json({ error: 'You can only edit your own messages' });
+      if (m.unsent) return res.status(409).json({ error: 'This message was unsent' });
+      if (m.fileId) return res.status(400).json({ error: 'Only text messages can be edited' });
+      if (Date.now() - new Date(m.createdAt).getTime() > EDIT_WINDOW_MS + 5000) {
+        return res.status(403).json({ error: 'Messages can only be edited for 5 minutes after sending' });
+      }
+      if (!(await mayChat(req.userId, req.params.peerId))) return res.status(403).json({ error: 'You cannot message this user' });
+
+      const { iv, ct } = req.body || {};
+      if (typeof iv !== 'string' || iv.length > 32 || !B64.test(iv)) return res.status(400).json({ error: 'Bad message' });
+      if (typeof ct !== 'string' || ct.length > 100000 || !B64.test(ct)) return res.status(400).json({ error: 'Bad message' });
+
+      await updateMessageEverywhere([req.userId, req.params.peerId], req.params.msgId, { iv, ct, editedAt: new Date() });
+      const wire = await broadcastUpdate(req, req.params.msgId, req.params.peerId);
+      res.json(wire);
+    })
+  );
+
+  // The person who RECEIVED a file pressed Download and has it now: remove it from storage to free the space.
+  // The message stays in the chat and shows "file removed after download". (Switch off with DELETE_AFTER_DOWNLOAD=false.)
+  r.post(
+    '/:peerId/:msgId/file-taken',
+    wrap(async (req, res) => {
+      if (!config.deleteAfterDownload) return res.json({ ok: true, kept: true });
+      const m = await findMine(req, res);
+      if (!m) return;
+      if (String(m.to) !== req.userId) return res.status(403).json({ error: 'Only the person who received the file can do this' });
+      if (m.unsent || !m.fileId) return res.json({ ok: true });
+      if (!m.fileGone) {
+        await updateMessageEverywhere([req.userId, req.params.peerId], req.params.msgId, { fileGone: true });
+        await removeFile(m.fileId);
+        await broadcastUpdate(req, req.params.msgId, req.params.peerId);
+      }
+      res.json({ ok: true });
     })
   );
 

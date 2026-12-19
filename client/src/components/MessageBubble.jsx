@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { decryptBytes } from '../crypto.js';
-import { fmtDuration, fmtTime, OID_RE, previewOf } from '../util.js';
+import { downloadDecrypted } from '../bigfile.js';
+import { canEditMessage, fmtDuration, fmtTime, OID_RE, previewOf, splitLinks } from '../util.js';
 import Popover from './Popover.jsx';
 import EmojiPicker from './Reactions.jsx';
 import Ticks from './Ticks.jsx';
+import Viewer from './Viewer.jsx';
 
-const AUTO_LOAD_BYTES = 20 * 1024 * 1024; // images/audio/video up to 20 MB load by themselves
+const AUTO_LOAD_BYTES = 20 * 1024 * 1024; // photos up to 20 MB are shown by themselves (decrypted here, never saved)
+const TEXT_PREVIEW_BYTES = 512 * 1024;
 
 function fmtSize(n) {
   if (n < 1024) return `${n} B`;
@@ -35,19 +37,32 @@ function saveAs(url, name) {
 
 /** Download the encrypted blob and decrypt it on this device. Returns a blob: URL once ready. */
 function useDecryptedBlob(m, getKey, type, auto) {
+  const [pct, setPct] = useState(0);
   const p = m.payload;
   const [url, setUrl] = useState(null);
   const [state, setState] = useState(auto ? 'loading' : 'idle'); // idle | loading | ready | error
   const urlRef = useRef(null);
+  const blobRef = useRef(null);
+  const extraRef = useRef([]);
+
+  // A second link to the same bytes with another type (for example a PDF that must be shown in the viewer).
+  function typedUrl(mime) {
+    if (!blobRef.current) return null;
+    const u = URL.createObjectURL(blobRef.current.slice(0, blobRef.current.size, mime));
+    extraRef.current.push(u);
+    return u;
+  }
 
   async function ensure() {
     if (urlRef.current) return urlRef.current;
     setState('loading');
     try {
       const key = await getKey();
-      const cipher = await api.downloadFile(m.fileId);
-      const plain = await decryptBytes(key, p.fiv, cipher, `file:${m.from}>${m.to}`);
-      const objectUrl = URL.createObjectURL(new Blob([plain], { type }));
+      if (!p.chunks) throw new Error('old file');
+      setPct(0);
+      const blob = await downloadDecrypted(key, m.fileId, `file:${m.from}>${m.to}`, p.chunks, type, setPct);
+      blobRef.current = blob;
+      const objectUrl = URL.createObjectURL(blob);
       urlRef.current = objectUrl;
       setUrl(objectUrl);
       setState('ready');
@@ -62,74 +77,108 @@ function useDecryptedBlob(m, getKey, type, auto) {
     if (auto) ensure();
     return () => {
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      extraRef.current.forEach((u) => URL.revokeObjectURL(u));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return { url, state, ensure };
+  return { url, state, ensure, typedUrl, blob: () => blobRef.current, pct };
 }
 
-function FileBody({ m, getKey, onLoaded }) {
+function previewKind(p, kind) {
+  const mime = String(p.mime || '').toLowerCase();
+  if (kind !== 'file') return kind;
+  if (mime === 'application/pdf' || /\.pdf$/i.test(p.name)) return 'pdf';
+  if ((mime.startsWith('text/') || /\.(txt|md|csv|json|log)$/i.test(p.name)) && p.size <= TEXT_PREVIEW_BYTES) return 'text';
+  return 'file';
+}
+
+function FileBody({ m, getKey, onLoaded, myId, onFileTaken }) {
   const p = m.payload;
   const kind = kindOf(p.mime);
   // "Sent as a document": the original file, shown as a file card (no preview), exactly like WhatsApp's Document option.
   const asDoc = p.doc === true;
-  const auto = !asDoc && kind !== 'file' && p.size <= AUTO_LOAD_BYTES;
-  // Only media types keep their type; everything else is treated as opaque bytes.
-  const { url, state, ensure } = useDecryptedBlob(m, getKey, kind === 'file' || asDoc ? 'application/octet-stream' : p.mime, auto);
+  const view = asDoc ? previewKind(p, 'file') : previewKind(p, kind);
+  // Only photos load by themselves. Videos, audio and documents are decrypted when you tap them, and never saved by that.
+  const auto = !m.fileGone && !asDoc && kind === 'image' && p.size <= AUTO_LOAD_BYTES;
+  const { url, state, ensure, typedUrl, blob, pct } = useDecryptedBlob(m, getKey, kind === 'file' || asDoc ? 'application/octet-stream' : p.mime, auto);
+  const [open, setOpen] = useState(null); // { kind, url, text } while the viewer is showing
 
-  const hint =
-    state === 'loading' ? 'decrypting…' : state === 'error' ? 'failed, tap to retry' : kind === 'file' ? 'tap to download' : 'tap to load';
+  const hint = state === 'loading' ? `downloading ${pct}%` : state === 'error' ? 'failed, tap to retry' : 'tap to open';
 
-  if (kind === 'file' || asDoc) {
+  async function openIt() {
+    const u = await ensure();
+    if (!u) return;
+    if (view === 'pdf') setOpen({ kind: 'pdf', url: typedUrl('application/pdf') });
+    else if (view === 'text') setOpen({ kind: 'text', text: await blob().text() });
+    else if (view === 'file') setOpen({ kind: 'none' });
+    else setOpen({ kind: view, url: u });
+  }
+
+  const download = async () => {
+    const u = await ensure();
+    if (!u) return;
+    saveAs(u, p.name);
+    // You have it now. When you are the one who received it, the stored copy is removed to free space.
+    if (m.to === myId && !m.fileGone) setTimeout(() => onFileTaken?.(m), 2500);
+  };
+
+  if (m.fileGone && !url) {
     return (
-      <button
-        className={`file-card ${asDoc ? 'doc' : ''}`}
-        onClick={async () => {
-          const u = await ensure();
-          if (u) saveAs(u, p.name);
-        }}
-      >
-        <span className="file-icon">{asDoc ? '📄' : ICON.file}</span>
-        <span className="file-meta">
-          <span className="file-name">{p.name}</span>
-          <span className="muted small-text">
-            {fmtSize(p.size)} · {hint}
-            {asDoc && ' · original quality'}
+      <div className="file-row gone">
+        <div className="file-card gone">
+          <span className="file-icon">🗑</span>
+          <span className="file-meta">
+            <span className="file-name">{p.name}</span>
+            <span className="muted small-text">File removed after it was downloaded</span>
           </span>
-        </span>
-      </button>
+        </div>
+      </div>
     );
   }
 
-  if (state !== 'ready') {
+  const viewer = open && (
+    <Viewer kind={open.kind} url={open.url} text={open.text} name={p.name} sizeLabel={fmtSize(p.size)} onClose={() => setOpen(null)} onDownload={download} />
+  );
+
+  // Photos: shown in the chat; tap to open big. Never downloads by itself.
+  if (kind === 'image' && !asDoc && state === 'ready') {
     return (
-      <button className="file-card" onClick={ensure} disabled={state === 'loading'}>
-        <span className="file-icon">{ICON[kind]}</span>
-        <span className="file-meta">
-          <span className="file-name">{p.name}</span>
+      <div className="media-wrap">
+        <img className="media tap" src={url} alt={p.name} onLoad={onLoaded} draggable="false" onClick={() => setOpen({ kind: 'image', url })} />
+        <div className="media-foot">
           <span className="muted small-text">
-            {fmtSize(p.size)} · {hint}
+            {p.name} · {fmtSize(p.size)}
           </span>
-        </span>
-      </button>
+          <button className="link small-text" onClick={download}>
+            ⬇ Download
+          </button>
+        </div>
+        {viewer}
+      </div>
     );
   }
 
+  const icon = asDoc ? '📄' : view === 'pdf' ? '📕' : ICON[kind];
   return (
-    <div className="media-wrap">
-      {kind === 'image' && <img className="media" src={url} alt={p.name} onLoad={onLoaded} />}
-      {kind === 'video' && <video className="media" src={url} controls preload="metadata" onLoadedMetadata={onLoaded} />}
-      {kind === 'audio' && <audio className="audio" src={url} controls preload="metadata" />}
-      <div className="media-foot">
-        <span className="muted small-text">
-          {p.name} · {fmtSize(p.size)}
-        </span>
-        <button className="link small-text" onClick={() => saveAs(url, p.name)}>
-          Save
+    <>
+      <div className={`file-row ${asDoc ? 'doc' : ''}`}>
+        <button className={`file-card ${asDoc ? 'doc' : ''}`} onClick={openIt} disabled={state === 'loading'}>
+          <span className="file-icon">{icon}</span>
+          <span className="file-meta">
+            <span className="file-name">{p.name}</span>
+            <span className="muted small-text">
+              {fmtSize(p.size)} · {hint}
+              {asDoc && ' · original quality'}
+            </span>
+          </span>
+        </button>
+        <button className="file-dl" onClick={download} aria-label={`Download ${p.name}`} title="Download">
+          ⬇
         </button>
       </div>
-    </div>
+      {viewer}
+    </>
   );
 }
 
@@ -279,6 +328,9 @@ export default function MessageBubble({
   onReact,
   onPin,
   onUnsend,
+  onEdit,
+  onFileTaken,
+  quick,
   onJump,
   canCall = false,
   onCallBack,
@@ -286,6 +338,8 @@ export default function MessageBubble({
   const [menu, setMenu] = useState(null); // { kind: 'react' | 'more', anchor: HTMLElement }
   const [toolsOn, setToolsOn] = useState(false); // phones: tap a message to show its tools
   const closeMenu = () => setMenu(null);
+  const press = useRef({ timer: null, x: 0, y: 0, fired: false });
+  const bubbleRef = useRef(null);
   const openMenu = (kind) => (e) => {
     const anchor = e.currentTarget;
     setMenu((cur) => (cur?.kind === kind ? null : { kind, anchor }));
@@ -301,11 +355,23 @@ export default function MessageBubble({
   } else if (m.error) {
     body = <span className="muted">⚠ {m.error}</span>;
   } else if (p?.k === 'text' && typeof p.text === 'string') {
-    body = <p className="text">{p.text}</p>;
+    body = (
+      <p className="text">
+        {splitLinks(p.text).map((part, i) =>
+          part.href ? (
+            <a key={i} className="msg-link" href={part.href} target="_blank" rel="noopener noreferrer nofollow" onClick={(e) => e.stopPropagation()}>
+              {part.text}
+            </a>
+          ) : (
+            part.text
+          )
+        )}
+      </p>
+    );
   } else if (p?.k === 'voice' && m.fileId && validVoice(p)) {
     body = <VoiceBody m={m} getKey={getKey} />;
   } else if (p?.k === 'file' && m.fileId && validFile(p)) {
-    body = <FileBody m={m} getKey={getKey} onLoaded={onLoaded} />;
+    body = <FileBody m={m} getKey={getKey} onLoaded={onLoaded} myId={myId} onFileTaken={onFileTaken} />;
   } else {
     body = <span className="muted">⚠ Unsupported message</span>;
   }
@@ -315,11 +381,36 @@ export default function MessageBubble({
   const live = !m.unsent && !m.error && !tmp;
   const chips = live ? groupReactions(m.reactions, myId) : [];
   const myReaction = m.reactions?.find((r) => r.by === myId)?.emoji;
+  const editable = canEditMessage(m, myId);
   const copyable = p?.k === 'text' && typeof p.text === 'string' && live;
 
   // Clicking a message starts a reply to it. Buttons, players and links inside it keep their own action,
   // and selecting text with the mouse is not mistaken for a click.
+  function openQuick() {
+    if (!live || !bubbleRef.current) return;
+    press.current.fired = true;
+    setToolsOn(false);
+    setMenu({ kind: 'quick', anchor: bubbleRef.current });
+  }
+  const pressStart = (e) => {
+    if (!live) return;
+    const t = e.touches?.[0];
+    press.current = { ...press.current, x: t?.clientX || 0, y: t?.clientY || 0, fired: false };
+    clearTimeout(press.current.timer);
+    press.current.timer = setTimeout(openQuick, 450);
+  };
+  const pressMove = (e) => {
+    const t = e.touches?.[0];
+    if (t && (Math.abs(t.clientX - press.current.x) > 10 || Math.abs(t.clientY - press.current.y) > 10)) clearTimeout(press.current.timer);
+  };
+  const pressEnd = () => clearTimeout(press.current.timer);
+  useEffect(() => () => clearTimeout(press.current.timer), []);
+
   function onBubbleClick(e) {
+    if (press.current.fired) {
+      press.current.fired = false;
+      return;
+    }
     if (!live) return;
     if (window.getSelection?.()?.toString()) return;
     if (e.target.closest('button, a, audio, video, input, textarea, select')) return;
@@ -333,7 +424,17 @@ export default function MessageBubble({
       <div className="msg-col">
         <div
           className={`bubble ${mine ? 'mine' : ''} ${m.error ? 'broken' : ''} ${m.unsent ? 'gone' : ''} ${live ? 'replyable' : ''} ${m.fresh ? 'pop-in' : ''} ${m.justGone ? 'dissolve' : ''}`}
+          ref={bubbleRef}
           onClick={onBubbleClick}
+          onTouchStart={pressStart}
+          onTouchMove={pressMove}
+          onTouchEnd={pressEnd}
+          onTouchCancel={pressEnd}
+          onContextMenu={(e) => {
+            if (!live || e.target.closest('a')) return;
+            e.preventDefault();
+            openQuick();
+          }}
         >
           {m.pinned && !m.unsent && <div className="pin-tag">📌 Pinned</div>}
 
@@ -347,6 +448,8 @@ export default function MessageBubble({
           {body}
 
           <span className="meta">
+            {m.editedAt && !m.unsent && <span className="edited">edited</span>}
+            {m.expireAt && !m.unsent && <span className="vanish-tag" title="This message will disappear">⏳</span>}
             <span className="time">{fmtTime(m.createdAt)}</span>
             {mine && !m.unsent && <Ticks status={statusOf(m)} />}
           </span>
@@ -383,10 +486,37 @@ export default function MessageBubble({
         </div>
       )}
 
+      {menu?.kind === 'quick' && (
+        <Popover anchor={menu.anchor} onClose={closeMenu} className="quick-pop">
+          <EmojiPicker
+            mine={myReaction}
+            quick={quick}
+            onPick={(emoji) => {
+              closeMenu();
+              onReact(m, emoji);
+            }}
+          />
+          <div className="menu quick-actions">
+            <button className="menu-item" onClick={() => { closeMenu(); onReply(m); }}>↩ Reply</button>
+            {editable && (
+              <button className="menu-item" onClick={() => { closeMenu(); onEdit?.(m); }}>✎ Edit</button>
+            )}
+            {copyable && (
+              <button className="menu-item" onClick={() => { closeMenu(); navigator.clipboard?.writeText(p.text).catch(() => {}); }}>⧉ Copy text</button>
+            )}
+            <button className="menu-item" onClick={() => { closeMenu(); onPin(m, !m.pinned); }}>📌 {m.pinned ? 'Unpin' : 'Pin'}</button>
+            {mine && (
+              <button className="menu-item danger" onClick={() => { closeMenu(); onUnsend(m); }}>🗑 Unsend</button>
+            )}
+          </div>
+        </Popover>
+      )}
+
       {menu?.kind === 'react' && (
         <Popover anchor={menu.anchor} onClose={closeMenu}>
           <EmojiPicker
             mine={myReaction}
+            quick={quick}
             onPick={(emoji) => {
               closeMenu();
               onReact(m, emoji);
@@ -415,6 +545,11 @@ export default function MessageBubble({
           >
             📌 {m.pinned ? 'Unpin message' : 'Pin message'}
           </button>
+          {editable && (
+            <button className="menu-item" onClick={() => { closeMenu(); onEdit?.(m); }}>
+              ✎ Edit
+            </button>
+          )}
           {copyable && (
             <button
               className="menu-item"

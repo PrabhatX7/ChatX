@@ -30,6 +30,9 @@ export default function Composer({
   replyTo,
   replyWho,
   onCancelReply,
+  editing, // the message being changed, or null
+  onCancelEdit,
+  onSaveEdit,
   onSendText,
   onFiles,
   onVoice,
@@ -45,6 +48,57 @@ export default function Composer({
   const docRef = useRef(null); // documents: sent exactly as they are
   const [attachMenu, setAttachMenu] = useState(null); // anchor of the 📎 menu
   const areaRef = useRef(null);
+  // Files you picked or pasted wait here until you press Send, so nothing goes out by accident.
+  const [staged, setStaged] = useState([]); // [{ id, file, doc, url }]
+  const stagedRef = useRef([]);
+  stagedRef.current = staged;
+
+  function stage(files, doc) {
+    const list = files.slice(0, 10).map((file) => ({
+      id: `${Date.now()}${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      doc,
+      url: !doc && /^image\//.test(file.type) ? URL.createObjectURL(file) : null,
+    }));
+    setStaged((cur) => [...cur, ...list].slice(0, 10));
+    areaRef.current?.focus({ preventScroll: true });
+  }
+  function unstage(id) {
+    setStaged((cur) => {
+      cur.filter((x) => x.id === id && x.url).forEach((x) => URL.revokeObjectURL(x.url));
+      return cur.filter((x) => x.id !== id);
+    });
+  }
+  function clearStaged() {
+    stagedRef.current.forEach((x) => x.url && URL.revokeObjectURL(x.url));
+    setStaged([]);
+  }
+  function sendStaged() {
+    const list = stagedRef.current;
+    if (!list.length) return;
+    setStaged([]);
+    const photos = list.filter((x) => !x.doc).map((x) => x.file);
+    const docs = list.filter((x) => x.doc).map((x) => x.file);
+    if (photos.length) onFiles(photos, { doc: false });
+    if (docs.length) onFiles(docs, { doc: true });
+    list.forEach((x) => x.url && setTimeout(() => URL.revokeObjectURL(x.url), 60000));
+  }
+  useEffect(() => () => stagedRef.current.forEach((x) => x.url && URL.revokeObjectURL(x.url)), []);
+
+  // Editing a sent message: its text goes back into the box.
+  useEffect(() => {
+    if (editing) {
+      setText(editing.payload?.text || '');
+      setTimeout(() => {
+        const el = areaRef.current;
+        if (el) {
+          el.focus();
+          el.style.height = 'auto';
+          el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+        }
+      }, 0);
+    }
+  }, [editing]);
 
   // Latest callbacks, so timers started once still call the current versions.
   const cb = useRef({});
@@ -186,19 +240,73 @@ export default function Composer({
   };
 
   async function submit() {
+    if (staged.length && !text.trim()) return sendStaged();
     const value = text.trim();
     if (!value) return;
+    if (editing) {
+      const ok = await onSaveEdit(value);
+      if (ok) {
+        setText('');
+        if (areaRef.current) areaRef.current.style.height = 'auto';
+      }
+      return;
+    }
     setText('');
     stopTyping();
     if (areaRef.current) areaRef.current.style.height = 'auto';
     areaRef.current?.focus(); // keep typing, even if you pressed the Send button
     const ok = await onSendText(value);
     if (!ok) setText(value); // put the text back if sending failed
+    if (staged.length) sendStaged();
   }
 
   return (
     <div className="composer-wrap">
-      {replyTo && (
+      {editing && (
+        <div className="reply-bar edit-bar">
+          <div className="reply-info">
+            <span className="quote-who">Editing message</span>
+            <span className="quote-text">Change the text, then press Save. Only possible for 5 minutes after sending.</span>
+          </div>
+          <button
+            className="icon-btn"
+            aria-label="Cancel editing"
+            onClick={() => {
+              setText('');
+              if (areaRef.current) areaRef.current.style.height = 'auto';
+              onCancelEdit();
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {staged.length > 0 && (
+        <div className="staged" role="group" aria-label="Files ready to send">
+          <div className="staged-list">
+            {staged.map((x) => (
+              <div key={x.id} className="staged-item">
+                {x.url ? <img src={x.url} alt="" draggable="false" /> : <span className="staged-ico">{x.doc ? '📄' : /^video\//.test(x.file.type) ? '🎬' : /^audio\//.test(x.file.type) ? '🎵' : '📎'}</span>}
+                <span className="staged-name">{x.file.name || 'Pasted image'}</span>
+                <button className="staged-x" onClick={() => unstage(x.id)} aria-label="Remove">
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="staged-actions">
+            <button className="btn small ghost" onClick={clearStaged}>
+              Cancel
+            </button>
+            <button className="btn small primary" onClick={sendStaged}>
+              Send {staged.length > 1 ? `${staged.length} files` : 'file'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {replyTo && !editing && (
         <div className="reply-bar">
           <div className="reply-info">
             <span className="quote-who">Replying to {replyWho}</span>
@@ -238,8 +346,7 @@ export default function Composer({
               const files = [...e.target.files];
               e.target.value = '';
               if (files.length) {
-                onFiles(files, { doc: false });
-                areaRef.current?.focus({ preventScroll: true });
+                stage(files, false);
               }
             }}
           />
@@ -253,8 +360,7 @@ export default function Composer({
                 const files = [...e.target.files];
                 e.target.value = '';
                 if (files.length) {
-                  onFiles(files, { doc: true });
-                  areaRef.current?.focus({ preventScroll: true });
+                  stage(files, true);
                 }
               }}
             />
@@ -316,6 +422,12 @@ export default function Composer({
             }}
             onBlur={stopTyping}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && editing) {
+                e.preventDefault();
+                setText('');
+                onCancelEdit();
+                return;
+              }
               if (e.key === 'Escape' && replyTo) {
                 e.preventDefault();
                 onCancelReply();
@@ -329,14 +441,14 @@ export default function Composer({
             onPaste={(e) => {
               const files = [...e.clipboardData.files];
               if (files.length) {
-                e.preventDefault();
-                onFiles(files);
+                e.preventDefault(); // wait for the Send button instead of sending at once
+                stage(files, false);
               }
             }}
           />
-          {text.trim() ? (
+          {text.trim() || staged.length ? (
             <button className="btn send" onClick={submit}>
-              Send
+              {editing ? 'Save' : 'Send'}
             </button>
           ) : (
             <button className="icon-btn mic" title="Record a voice message" aria-label="Record a voice message" onClick={startRecording}>

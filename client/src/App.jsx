@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, getToken, setToken, onUnauthorized } from './api.js';
+import { api, getToken, setToken, onUnauthorized, leftBeacon } from './api.js';
 import { loadKey, saveKey, clearKeys } from './keystore.js';
-import { sharedKeyFor, encryptJson, decryptJson, encryptBytes, clearSharedCache } from './crypto.js';
+import { sharedKeyFor, encryptJson, decryptJson, clearSharedCache } from './crypto.js';
+import { uploadEncrypted } from './bigfile.js';
 import { connectSocket, disconnectSocket, sendActivity, sendSignal, sendVisible, sendReady } from './socket.js';
 import { syncPush } from './push.js';
 import { CallManager } from './call.js';
@@ -20,6 +21,8 @@ import ThemePrompt from './components/ThemePrompt.jsx';
 import SettingsDialog from './components/SettingsDialog.jsx';
 import CallOverlay from './components/CallOverlay.jsx';
 import ContactPage, { takeGuestLink } from './components/ContactPage.jsx';
+import NoticePopup from './components/NoticePopup.jsx';
+import { getChatPrefs, setChatPrefs } from './prefs.js';
 import { previewOf } from './util.js';
 
 // Is ChatX in front of the person right now? If not, new messages and calls reach them as push notifications.
@@ -50,6 +53,16 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [needsTheme, setNeedsTheme] = useState(false); // the one-time "pick your colour" popup
   const [call, setCall] = useState(null); // the audio / video call in progress, if any
+  const [chatTtl, setChatTtl] = useState({}); // peerId -> disappearing-messages setting
+  const [prefsTick, setPrefsTick] = useState(0); // bumped when this device's chat looks change
+  const [notice, setNotice] = useState(null); // the admin's notice, if you have not closed it yet
+  const [sidebarHidden, setSidebarHidden] = useState(() => {
+    try {
+      return localStorage.getItem('chatx:sidebar-hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [callMin, setCallMin] = useState(false); // the call is shrunk so you can use the chats meanwhile
   // A different hello every time the app opens (and after you sign up or log in).
   const [splash, setSplash] = useState(() => ({ text: pickGreeting() }));
@@ -72,6 +85,8 @@ export default function App() {
   usersRef.current = users;
   activeRef.current = active;
   sessionRef.current = session;
+  const messagesRef = useRef({});
+  messagesRef.current = messages;
 
   /* ---------- calls ---------- */
 
@@ -216,6 +231,19 @@ export default function App() {
     // Once the people are loaded the server may hand over a call that was ringing while ChatX was closed.
     let loaded = false;
     const announceReady = () => loaded && sendReady();
+    api
+      .chatSettings()
+      .then(({ settings }) => {
+        if (!alive) return;
+        const t = {};
+        for (const [id, v] of Object.entries(settings || {})) t[id] = v.ttl || 0;
+        setChatTtl(t);
+      })
+      .catch(() => {});
+    api
+      .notice()
+      .then(({ notice: n, seen }) => alive && setNotice(n && !seen ? n : null))
+      .catch(() => {});
     loadUsers().finally(() => {
       loaded = true;
       announceReady();
@@ -246,6 +274,15 @@ export default function App() {
     socket.on('activity', (a) => live.current.onActivity?.(a));
     socket.on('chat:deleted', ({ peerId }) => live.current.clearChat?.(peerId));
     socket.on('chats:pinned', (ids) => setPinnedChats(ids));
+    socket.on('message:gone', ({ ids }) => live.current.removeMessages?.(ids));
+    socket.on('chat:settings', ({ a, b, ttl }) => {
+      const peerId = a === session.user.id ? b : a;
+      setChatTtl((t) => ({ ...t, [peerId]: ttl || 0 }));
+    });
+    socket.on('notice', (n) => {
+      setNotice(n);
+      if (n) live.current.noticeShown = false;
+    });
     socket.on('call:signal', (s) => callsRef.current?.signal(s));
     // Admin only: someone sent a message request from the contact page.
     socket.on('request:new', (p) => {
@@ -364,15 +401,29 @@ export default function App() {
       }
     };
     report();
+    // The server counts a tab as "in front" only while it keeps saying so, so a locked phone never blocks pop-ups.
+    const beat = setInterval(() => inFront() && sendVisible(true), 12000);
     window.addEventListener('focus', report);
     window.addEventListener('blur', report);
     document.addEventListener('visibilitychange', report);
     return () => {
+      clearInterval(beat);
       window.removeEventListener('focus', report);
       window.removeEventListener('blur', report);
       document.removeEventListener('visibilitychange', report);
     };
   }, [session?.user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Coming back to the app during a video call: if the phone took the camera away meanwhile, get it back.
+  useEffect(() => {
+    const back = () => document.visibilityState === 'visible' && callsRef.current?.recoverCamera?.();
+    document.addEventListener('visibilitychange', back);
+    window.addEventListener('focus', back);
+    return () => {
+      document.removeEventListener('visibilitychange', back);
+      window.removeEventListener('focus', back);
+    };
+  }, []);
 
   // A call that is answered, declined or over: take its pop-up down.
   useEffect(() => {
@@ -441,6 +492,10 @@ export default function App() {
       pinned: Boolean(raw.pinned),
       pinnedAt: raw.pinnedAt || null,
       unsent: Boolean(raw.unsent),
+      editedAt: raw.editedAt || null,
+      fileGone: Boolean(raw.fileGone),
+      ttl: raw.ttl || 0,
+      expireAt: raw.expireAt || null,
       reactions: [],
     };
     if (raw.unsent) return base; // nothing left to decrypt
@@ -473,7 +528,7 @@ export default function App() {
       }
       return { ...base, payload, reactions };
     } catch {
-      return { ...base, error: 'This message could not be decrypted' };
+      return { ...base, error: 'This message could not be decrypted. It may have been sent by an older version of ChatX, or with other keys.' };
     }
   }
 
@@ -591,11 +646,27 @@ export default function App() {
 
   live.current.onUpdate = async (raw) => applyUpdate(await decode(raw));
 
-  live.current.onStatus = ({ ids, deliveredAt, seenAt }) =>
+  live.current.onStatus = ({ ids, deliveredAt, seenAt, expireAt }) =>
     patchMessages(ids, (m) => ({
       deliveredAt: m.deliveredAt || deliveredAt || null,
       seenAt: seenAt || m.seenAt,
+      ...(expireAt?.[m.id] ? { expireAt: expireAt[m.id] } : {}),
     }));
+
+  // Disappearing messages: the server deleted them; take them off the screen too.
+  live.current.removeMessages = (ids) => {
+    const gone = new Set(ids);
+    setMessages((prev) => {
+      let changed = false;
+      const out = {};
+      for (const [peerId, list] of Object.entries(prev)) {
+        const kept = list.filter((m) => !gone.has(m.id));
+        if (kept.length !== list.length) changed = true;
+        out[peerId] = kept;
+      }
+      return changed ? out : prev;
+    });
+  };
 
   live.current.onActivity = ({ from, kind, on }) => {
     if (!on) return clearActivity(from);
@@ -665,7 +736,7 @@ export default function App() {
     seenInFlight.current = true;
     api
       .markSeen(active)
-      .then(({ seenAt }) => patchMessages(unseen, () => ({ seenAt: seenAt || new Date().toISOString() })))
+      .then(({ seenAt, expireAt }) => patchMessages(unseen, (m) => ({ seenAt: seenAt || new Date().toISOString(), ...(expireAt?.[m.id] ? { expireAt: expireAt[m.id] } : {}) })))
       .catch(() => {})
       .finally(() => {
         seenInFlight.current = false;
@@ -677,7 +748,55 @@ export default function App() {
   useEffect(() => {
     const total = Object.values(unread).reduce((a, b) => a + b, 0);
     document.title = total ? `(${total}) ChatX` : 'ChatX';
+    try {
+      if (total) navigator.setAppBadge?.(total);
+      else navigator.clearAppBadge?.();
+    } catch {
+      /* badges are optional */
+    }
   }, [unread]);
+
+  // A message whose time is up leaves the screen right away (the server also deletes it from the database).
+  useEffect(() => {
+    const tick = setInterval(() => {
+      const now = Date.now();
+      const dead = [];
+      for (const list of Object.values(messagesRef.current)) {
+        for (const m of list) if (m.expireAt && new Date(m.expireAt).getTime() <= now - 1500) dead.push(m.id);
+      }
+      if (dead.length) live.current.removeMessages(dead);
+    }, 5000);
+    return () => clearInterval(tick);
+  }, []);
+
+  // "Gone once seen and left": tell the server when you stop looking at a chat.
+  const lastOpen = useRef(null);
+  useEffect(() => {
+    if (!session) return undefined;
+    const prev = lastOpen.current;
+    if (prev && prev !== active) api.left(prev).catch(() => {});
+    lastOpen.current = active;
+    return undefined;
+  }, [active, session]);
+  useEffect(() => {
+    if (!session) return undefined;
+    let hiddenTimer = null;
+    const away = () => {
+      clearTimeout(hiddenTimer);
+      // The chat counts as left once the app has been out of sight for a short while (not for a quick glance elsewhere).
+      hiddenTimer = setTimeout(() => activeRef.current && api.left(activeRef.current).catch(() => {}), 15000);
+    };
+    const back = () => clearTimeout(hiddenTimer);
+    const onVis = () => (document.visibilityState === 'hidden' ? away() : back());
+    const bye = () => activeRef.current && leftBeacon(activeRef.current);
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', bye);
+    return () => {
+      clearTimeout(hiddenTimer);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', bye);
+    };
+  }, [session?.user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------- sending ---------- */
 
@@ -716,13 +835,12 @@ export default function App() {
 
   async function sendFile(peer, file, onProgress, { replyTo, voice, doc } = {}) {
     const key = await sharedKeyFor(session.privateKey, peer.id, peer.publicKey);
-    onProgress?.(0, 'encrypting');
-    const { iv, data } = await encryptBytes(key, await file.arrayBuffer(), `file:${session.user.id}>${peer.id}`);
-    const { fileId } = await api.uploadFile(new Blob([data]), (pct) => onProgress?.(pct, 'uploading'));
+    onProgress?.(0, 'uploading');
+    const { fileId, chunks } = await uploadEncrypted(key, file, `file:${session.user.id}>${peer.id}`, onProgress);
     const reply = replyTo ? { replyTo } : {};
     const payload = voice
-      ? { k: 'voice', mime: file.type || 'audio/webm', size: file.size, fiv: iv, dur: voice.dur, wave: voice.wave, ...reply }
-      : { k: 'file', name: file.name, mime: file.type || 'application/octet-stream', size: file.size, fiv: iv, ...(doc ? { doc: true } : {}), ...reply };
+      ? { k: 'voice', mime: file.type || 'audio/webm', size: file.size, chunks, dur: voice.dur, wave: voice.wave, ...reply }
+      : { k: 'file', name: file.name, mime: file.type || 'application/octet-stream', size: file.size, chunks, ...(doc ? { doc: true } : {}), ...reply };
     addMessage(await postMessage(peer, payload, fileId));
   }
 
@@ -746,6 +864,46 @@ export default function App() {
     await api.unsend(peer.id, m.id);
     // The server also pushes this; applying it now makes the change instant for you.
     applyUpdate({ ...m, unsent: true, payload: undefined, fileId: null, reactions: [], pinned: false, pinnedAt: null });
+  }
+
+  // Change the text of a message you sent (within 5 minutes). The new text is encrypted here, like the first one.
+  async function editMessage(peer, m, text) {
+    const payload = { k: 'text', text, ...(m.payload?.replyTo ? { replyTo: m.payload.replyTo } : {}) };
+    const key = await sharedKeyFor(session.privateKey, peer.id, peer.publicKey);
+    const { iv, ct } = await encryptJson(key, payload, `${session.user.id}>${peer.id}`);
+    applyUpdate(await decode(await api.edit(peer.id, m.id, { iv, ct })));
+  }
+
+  // The receiver pressed Download: the server removes the stored file to free space.
+  async function fileTaken(peer, m) {
+    try {
+      await api.fileTaken(peer.id, m.id);
+      patchMessages([m.id], () => ({ fileGone: true }));
+    } catch {
+      /* the file simply stays stored */
+    }
+  }
+
+  async function setTtl(peer, ttl) {
+    await api.setChatTtl(peer.id, ttl);
+    setChatTtl((t) => ({ ...t, [peer.id]: ttl }));
+  }
+
+  async function closeNotice() {
+    const n = notice;
+    setNotice(null);
+    if (n) api.noticeSeen(n.id).catch(() => {});
+  }
+
+  function toggleSidebar() {
+    setSidebarHidden((v) => {
+      try {
+        localStorage.setItem('chatx:sidebar-hidden', v ? '0' : '1');
+      } catch {
+        /* the choice lasts until reload */
+      }
+      return !v;
+    });
   }
 
   async function deleteChat(peer) {
@@ -837,7 +995,7 @@ export default function App() {
     const addable = users.filter((u) => u.role !== 'guest' && !u.blocked && online.has(u.id) && !inCallIds.has(u.id));
 
     content = (
-      <div className={`app ${peer || showAdmin ? 'has-chat' : ''}`}>
+      <div className={`app ${peer || showAdmin ? 'has-chat' : ''} ${sidebarHidden && peer ? 'side-hidden' : ''}`}>
         <Sidebar
           me={me}
           users={users}
@@ -887,6 +1045,17 @@ export default function App() {
               onReact={(m, emoji) => reactTo(peer, m, emoji)}
               onPin={(m, pinned) => pinMessage(peer, m, pinned)}
               onUnsend={(m) => unsendMessage(peer, m)}
+              onEditMessage={(m, text) => editMessage(peer, m, text)}
+              onFileTaken={(m) => fileTaken(peer, m)}
+              prefs={getChatPrefs(me.id, peer.id)}
+              onPrefs={(patch) => {
+                setChatPrefs(me.id, peer.id, patch);
+                setPrefsTick((t) => t + 1);
+              }}
+              ttl={chatTtl[peer.id] || 0}
+              onSetTtl={peer.role === 'guest' ? undefined : (v) => setTtl(peer, v)}
+              sidebarHidden={sidebarHidden}
+              onToggleSidebar={toggleSidebar}
               onTogglePinChat={() => togglePinChat(peer.id)}
               onDeleteChat={() => deleteChat(peer)}
               onCall={(video) => startCall(peer, video)}
@@ -925,6 +1094,8 @@ export default function App() {
             }}
           />
         )}
+
+        {notice && peer && me.role !== 'admin' && !showAdmin && !splash && <NoticePopup notice={notice} onClose={closeNotice} />}
 
         {needsTheme && !splash && (
           <ThemePrompt initial={theme} onPreview={(t) => setTheme(applyTheme(t))} onDone={finishThemePrompt} />

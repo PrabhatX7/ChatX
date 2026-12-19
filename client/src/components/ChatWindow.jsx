@@ -6,8 +6,10 @@ import MessageBubble from './MessageBubble.jsx';
 import Composer from './Composer.jsx';
 import Popover from './Popover.jsx';
 import Ticks, { ActivityLabel } from './Ticks.jsx';
+import ChatSettings from './ChatSettings.jsx';
+import { ttlLabel } from '../util.js';
 
-export const MAX_FILE_MB = 100; // keep in sync with MAX_FILE_MB on the server
+export const MAX_FILE_MB = 800; // keep in sync with MAX_FILE_MB on the server (800 with Backblaze B2, 25 otherwise)
 
 const dayLabel = (d) => new Date(d).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 
@@ -26,6 +28,14 @@ export default function ChatWindow({
   onReact,
   onPin,
   onUnsend,
+  onEditMessage, // async (message, newText)
+  onFileTaken,
+  prefs, // { quick, bubble }: looks of this chat on this device
+  onPrefs,
+  ttl = 0, // disappearing-messages setting of this chat
+  onSetTtl,
+  sidebarHidden = false,
+  onToggleSidebar,
   onTogglePinChat,
   onDeleteChat,
   onCall, // onCall(video: boolean) starts an audio or video call
@@ -43,6 +53,8 @@ export default function ChatWindow({
   const [flash, setFlash] = useState(null);
   const [pinIdx, setPinIdx] = useState(0);
   const [headMenu, setHeadMenu] = useState(null); // anchor element of the ⋮ menu
+  const [editing, setEditing] = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
   const [focusTick, setFocusTick] = useState(0); // bumped to move the cursor back into the message box
 
   // People who used "Send message request" (visitors) only get text, voice notes and pictures: no calls, no other files,
@@ -64,6 +76,31 @@ export default function ChatWindow({
     setFocusTick((t) => t + 1);
   };
 
+  const startEdit = (m) => {
+    setReplyTo(null);
+    setEditing(m);
+  };
+  async function saveEdit(text) {
+    setError('');
+    if (!editing) return false;
+    if (text === editing.payload?.text) {
+      setEditing(null);
+      return true;
+    }
+    try {
+      await onEditMessage(editing, text);
+      setEditing(null);
+      setFocusTick((t) => t + 1);
+      return true;
+    } catch (e) {
+      setError(e.message || 'Could not change the message');
+      return false;
+    }
+  }
+  useEffect(() => {
+    if (editing && !byIdRef.current.has(editing.id)) setEditing(null);
+  });
+
   const listRef = useRef(null);
   const endRef = useRef(null);
   const prevLen = useRef(0);
@@ -78,6 +115,8 @@ export default function ChatWindow({
   useEffect(() => () => clearTimeout(flashTimer.current), []);
 
   const byId = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
+  const byIdRef = useRef(byId);
+  byIdRef.current = byId;
   const pinned = useMemo(
     () => messages.filter((m) => m.pinned && !m.unsent).sort((a, b) => new Date(b.pinnedAt || 0) - new Date(a.pinnedAt || 0)),
     [messages]
@@ -232,7 +271,7 @@ export default function ChatWindow({
 
   return (
     <section
-      className={`chat ${dragging ? 'dragging' : ''}`}
+      className={`chat bubbles-${prefs?.bubble || 'round'} ${dragging ? 'dragging' : ''}`}
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);
@@ -247,6 +286,16 @@ export default function ChatWindow({
       }}
     >
       <header className="chat-head">
+        {onToggleSidebar && (
+          <button
+            className="icon-btn sidebar-toggle"
+            onClick={onToggleSidebar}
+            aria-label={sidebarHidden ? 'Show the chat list' : 'Hide the chat list'}
+            title={sidebarHidden ? 'Show the chat list' : 'Hide the chat list'}
+          >
+            {sidebarHidden ? '☰' : '◧'}
+          </button>
+        )}
         <button className="icon-btn back" onClick={onBack} aria-label="Back to friends">
           ←
         </button>
@@ -298,6 +347,15 @@ export default function ChatWindow({
 
       {headMenu && (
         <Popover anchor={headMenu} onClose={() => setHeadMenu(null)} className="menu">
+          <button
+            className="menu-item"
+            onClick={() => {
+              setHeadMenu(null);
+              setShowSettings(true);
+            }}
+          >
+            ⚙ Chat settings
+          </button>
           {!iAmGuest && (
             <button
               className="menu-item"
@@ -330,6 +388,24 @@ export default function ChatWindow({
             🗑 Delete chat
           </button>
         </Popover>
+      )}
+
+      {ttl !== 0 && (
+        <button className="vanish-banner" onClick={() => setShowSettings(true)}>
+          ⏳ Disappearing messages: {ttl === -1 ? 'gone after seen and left' : ttlLabel(ttl)}
+        </button>
+      )}
+
+      {showSettings && (
+        <ChatSettings
+          peerName={peer.name}
+          prefs={prefs}
+          ttl={ttl}
+          canTtl={Boolean(onSetTtl) && !peer.blocked}
+          onPrefs={onPrefs}
+          onTtl={onSetTtl}
+          onClose={() => setShowSettings(false)}
+        />
       )}
 
       {showSafety && (
@@ -396,6 +472,9 @@ export default function ChatWindow({
                 onReact={guard(onReact)}
                 onPin={guard(onPin)}
                 onUnsend={unsendAsk}
+                onEdit={startEdit}
+                onFileTaken={onFileTaken}
+                quick={prefs?.quick}
                 onJump={jumpTo}
                 canCall={canStartCall && m.id === lastCallId}
                 onCallBack={onCall}
@@ -451,6 +530,9 @@ export default function ChatWindow({
         replyTo={replyTo}
         replyWho={replyTo ? who(replyTo) : ''}
         onCancelReply={cancelReply}
+        editing={editing}
+        onCancelEdit={() => setEditing(null)}
+        onSaveEdit={saveEdit}
         focusTick={focusTick}
         onSendText={sendText}
         onFiles={handleFiles}

@@ -112,3 +112,36 @@ export async function syncPush() {
     /* try again next time */
   }
 }
+
+/** Everything that can stop pop-ups on this device, in plain words (for the "Check notifications" button). */
+export async function diagnosePush(api) {
+  const lines = [];
+  const add = (ok, text) => lines.push({ ok, text });
+  if (!pushSupported()) {
+    add(false, isIOS() && !isInstalledApp() ? 'iPhone: add ChatX to the Home Screen first, then open it from there.' : 'This browser cannot show pop-ups when ChatX is closed.');
+    return lines;
+  }
+  add(Notification.permission === 'granted', Notification.permission === 'granted' ? 'Permission: allowed' : `Permission: ${Notification.permission === 'denied' ? 'BLOCKED. Allow notifications for ChatX in the browser or phone settings.' : 'not asked yet. Tap "Turn on notifications".'}`);
+  let reg = null;
+  try {
+    reg = await navigator.serviceWorker.getRegistration();
+  } catch {
+    /* handled below */
+  }
+  add(Boolean(reg?.active), reg?.active ? 'Background worker: running' : 'Background worker: not running. Reload the page once.');
+  let sub = null;
+  try {
+    sub = await reg?.pushManager.getSubscription();
+  } catch {
+    /* handled below */
+  }
+  add(Boolean(sub), sub ? 'This device is subscribed' : 'This device is not subscribed. Tap "Turn on notifications".');
+  try {
+    const st = await api.pushStatus();
+    add(st.enabled, st.enabled ? 'Server: push is ready' : 'Server: push is switched off (the server could not start it)');
+    add(st.devices > 0, `Server knows ${st.devices} device${st.devices === 1 ? '' : 's'} of yours`);
+  } catch {
+    add(false, 'Could not reach the server');
+  }
+  return lines;
+}
