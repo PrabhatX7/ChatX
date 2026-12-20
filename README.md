@@ -1,4 +1,4 @@
-# ChatX v1 — private end-to-end-encrypted chat
+# ChatX — private end-to-end-encrypted chat
 
 **ChatX** is a small MERN app (MongoDB, Express, React, Node) for you and your friends. Messages, photos, audio, video and any other file are encrypted in the browser before they leave the device, so the server only ever stores scrambled data.
 

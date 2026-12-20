@@ -1,6 +1,6 @@
 {
   "name": "chatx",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
     "setup": "npm install && npm --prefix server install && npm --prefix client install && node scripts/make-env.mjs",
