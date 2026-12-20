@@ -245,18 +245,21 @@ function VoiceBody({ m, getKey }) {
   );
 }
 
+// New files are sent in encrypted parts (`chunks`). Files from before V2 carried a single iv (`fiv`) and can no longer be fetched.
+const hasFileData = (p) => (Number.isInteger(p.chunks) && p.chunks >= 1 && p.chunks <= 2000) || typeof p.fiv === 'string';
+
 function validFile(p) {
   return (
     typeof p.name === 'string' &&
     typeof p.mime === 'string' &&
-    typeof p.fiv === 'string' &&
+    hasFileData(p) &&
     Number.isFinite(p.size) &&
     p.size >= 0
   );
 }
 
 function validVoice(p) {
-  return typeof p.mime === 'string' && typeof p.fiv === 'string' && Number.isFinite(p.size) && p.size >= 0;
+  return typeof p.mime === 'string' && hasFileData(p) && Number.isFinite(p.size) && p.size >= 0;
 }
 
 // A call entry in the chat: who called, when it started and ended, how long. Written by the person who rang.
