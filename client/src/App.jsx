@@ -798,6 +798,18 @@ export default function App() {
     };
   }, [session?.user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Someone who joined with a private code has exactly one contact, the admin: open that chat for them.
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (!session) {
+      autoOpened.current = false;
+      return;
+    }
+    if (autoOpened.current || active || session.user.role === 'admin' || users.length !== 1) return;
+    autoOpened.current = true;
+    setActive(users[0].id);
+  }, [session, users, active]);
+
   /* ---------- sending ---------- */
 
   async function postMessage(peer, payload, fileId = null, silent = false) {
@@ -1095,7 +1107,7 @@ export default function App() {
           />
         )}
 
-        {notice && peer && me.role !== 'admin' && !showAdmin && !splash && <NoticePopup notice={notice} onClose={closeNotice} />}
+        {notice && me.role !== 'admin' && !splash && <NoticePopup notice={notice} onClose={closeNotice} />}
 
         {needsTheme && !splash && (
           <ThemePrompt initial={theme} onPreview={(t) => setTheme(applyTheme(t))} onDone={finishThemePrompt} />

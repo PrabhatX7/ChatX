@@ -475,6 +475,7 @@ export default function ChatWindow({
                 onEdit={startEdit}
                 onFileTaken={onFileTaken}
                 quick={prefs?.quick}
+                onQuickChange={(quick) => onPrefs?.({ quick })}
                 onJump={jumpTo}
                 canCall={canStartCall && m.id === lastCallId}
                 onCallBack={onCall}

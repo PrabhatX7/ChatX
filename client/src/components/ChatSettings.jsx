@@ -4,11 +4,9 @@ import { BUBBLES } from '../prefs.js';
 import { ttlLabel } from '../util.js';
 
 const TTLS = [0, -1, 60000, 120000, 300000, 1800000, 3600000, 43200000, 86400000];
-const PALETTE = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🎉', '💯', '✅', '😍', '😎', '🤔', '👏', '🙌', '👀', '💜', '✨', '🥳', '😭', '😡', '👎', '🤝', '🫡'];
 
-/** Settings for one chat: quick emoji, bubble shape (these two stay on this device) and disappearing messages (shared). */
+/** Settings for one chat: message shape (stays on this device) and disappearing messages (shared). The reaction emoji are changed from the react button on a message. */
 export default function ChatSettings({ peerName, prefs, ttl, canTtl, onPrefs, onTtl, onClose }) {
-  const [slot, setSlot] = useState(0); // which quick emoji is being replaced
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -17,13 +15,6 @@ export default function ChatSettings({ peerName, prefs, ttl, canTtl, onPrefs, on
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
-
-  const pickEmoji = (e) => {
-    const quick = [...prefs.quick];
-    quick[slot] = e;
-    onPrefs({ quick });
-    setSlot((slot + 1) % quick.length);
-  };
 
   async function chooseTtl(v) {
     setBusy(true);
@@ -42,25 +33,6 @@ export default function ChatSettings({ peerName, prefs, ttl, canTtl, onPrefs, on
         <h3>Chat settings · {peerName}</h3>
 
         <section className="cs-sec">
-          <h4>Quick emoji</h4>
-          <p className="muted small-text">Shown when you press and hold a message. Tap a slot, then tap an emoji.</p>
-          <div className="cs-slots">
-            {prefs.quick.map((e, i) => (
-              <button key={i} className={`emoji ${slot === i ? 'on' : ''}`} onClick={() => setSlot(i)} aria-label={`Slot ${i + 1}: ${e}`}>
-                {e}
-              </button>
-            ))}
-          </div>
-          <div className="cs-palette">
-            {PALETTE.map((e) => (
-              <button key={e} className="emoji" onClick={() => pickEmoji(e)}>
-                {e}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="cs-sec">
           <h4>Message shape</h4>
           <div className="cs-bubbles">
             {BUBBLES.map((b) => (
@@ -76,11 +48,7 @@ export default function ChatSettings({ peerName, prefs, ttl, canTtl, onPrefs, on
 
         <section className="cs-sec">
           <h4>Disappearing messages</h4>
-          <p className="muted small-text">
-            {canTtl
-              ? `New messages in this chat are deleted for both of you, and from the database, after the time you pick. It starts when the message is seen. "After seen" means: gone once it was seen and ${peerName === 'you' ? 'you' : 'the reader'} left the chat.`
-              : 'Not available in this chat.'}
-          </p>
+          {!canTtl && <p className="muted small-text">Not available in this chat.</p>}
           <div className="cs-ttls" role="radiogroup" aria-label="Disappearing messages">
             {TTLS.map((v) => (
               <button

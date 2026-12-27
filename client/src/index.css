@@ -2953,21 +2953,6 @@ button {
 .chat.bubbles-round .bubble.mine {
   border-radius: 14px 14px 4px 14px;
 }
-.chat.bubbles-pill .bubble,
-.chat.bubbles-pill .bubble.mine {
-  border-radius: 999px;
-  padding-left: 18px;
-  padding-right: 18px;
-}
-.chat.bubbles-pill .bubble .quote,
-.chat.bubbles-pill .bubble .media,
-.chat.bubbles-pill .bubble .file-card {
-  border-radius: 16px;
-}
-.chat.bubbles-pill .bubble:has(.media-wrap),
-.chat.bubbles-pill .bubble:has(.voice) {
-  border-radius: 22px;
-}
 
 /* ---- chat settings ---- */
 .chat-settings {
@@ -3121,87 +3106,121 @@ button {
   color: #ff7b88;
 }
 
-/* ---- privacy shield: contents are hidden when the window is not in front, and cannot be selected or saved ---- */
-body.shielded #root > * {
-  filter: blur(26px) brightness(0.4);
-  pointer-events: none;
-}
-.shield-note {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 20px;
-  color: var(--violet-hi);
-  font-weight: 700;
-  background: rgba(0, 0, 0, 0.55);
-}
-body.shielded .shield-note {
-  display: flex;
-}
-.messages,
-.bubble,
-.media-wrap,
-.viewer {
-  -webkit-user-select: none;
-  user-select: none;
-}
 .messages img,
 .viewer img,
 .messages video {
   -webkit-user-drag: none;
-  -webkit-touch-callout: none;
-}
-@media print {
-  html,
-  body {
-    display: none !important;
-  }
 }
 
-.notice-form textarea {
-  width: 100%;
-  resize: vertical;
-  font: inherit;
-  color: var(--text);
-  background: #000;
-  border: 1px solid var(--violet-deep);
-  border-radius: 10px;
-  padding: 8px;
+/* ================= ChatX 2.1 ================= */
+
+/* Cylindrical bubbles: well rounded, but the text always stays inside the box. */
+.chat.bubbles-pill .bubble,
+.chat.bubbles-pill .bubble.mine {
+  border-radius: 24px;
+  padding: 10px 20px;
 }
-.notice-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 6px;
-}
-.notice-current {
-  font-size: 13px;
+.chat.bubbles-pill .bubble .text {
   overflow-wrap: anywhere;
 }
-.meter {
-  height: 8px;
-  border: 1px solid var(--violet-deep);
-  border-radius: 999px;
-  overflow: hidden;
-}
-.meter-fill {
-  height: 100%;
-  background: var(--violet);
-}
-.meter-fill.hot {
-  background: #ff4d5e;
-}
-.hint.warn {
-  color: #f5b942;
+.chat.bubbles-pill .bubble .quote,
+.chat.bubbles-pill .bubble .media,
+.chat.bubbles-pill .bubble .file-card {
+  border-radius: 14px;
 }
 
-.file-card.gone {
-  opacity: 0.7;
-  border-style: dashed;
-  cursor: default;
+/* The home pane (nobody picked yet) shows the same faint logo as the chats. */
+.empty {
+  background:
+    linear-gradient(rgba(0, 0, 0, 0.93), rgba(0, 0, 0, 0.93)),
+    url('/logo.webp') center / min(78%, 640px) auto no-repeat;
+}
+
+/* Composer: gallery, document and voice on the left, Send on the right. */
+.composer .icon-btn.gallery,
+.composer .icon-btn.attach,
+.composer .icon-btn.mic {
+  flex: none;
+}
+
+.private-btn {
+  border: 2px solid var(--violet);
+  font-weight: 700;
+  color: var(--violet-hi);
+  box-shadow: var(--glow-sm);
+}
+.emoji-hint {
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  margin: 4px 0;
+}
+.emoji-done {
+  display: block;
+  margin: 6px auto 0;
+}
+
+/* ---- calls fill the whole screen (all sizes). The picture is shown whole, never cropped; the blurred logo fills the rest ---- */
+.call-card:not(.mini) {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.call-card:not(.mini) .call-stage {
+  padding: 0;
+  gap: 2px;
+}
+.call-card:not(.mini) .call-tile {
+  border: 0;
+  border-radius: 0;
+  background: #000;
+}
+.call-card:not(.mini) .call-tile::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: url('/logo.webp') center / min(70%, 720px) auto no-repeat;
+  filter: blur(14px) brightness(0.65);
+  opacity: 0.9;
+  pointer-events: none;
+}
+.call-card:not(.mini) .call-remote {
+  object-fit: contain;
+  background: transparent;
+  z-index: 1;
+}
+.call-card:not(.mini) .call-center {
+  z-index: 1;
+}
+.call-card:not(.mini) .call-tile-name {
+  z-index: 2;
+}
+.call-card:not(.mini).has-video .call-head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  padding-top: calc(env(safe-area-inset-top) + 10px);
+  background: linear-gradient(rgba(0, 0, 0, 0.7), transparent);
+}
+.call-card:not(.mini).has-video .call-actions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+}
+.call-card:not(.mini).has-video .call-lock {
+  display: none;
+}
+.call-card:not(.mini) .call-local {
+  width: 22%;
+  max-width: 240px;
+  min-width: 96px;
+  bottom: calc(100px + env(safe-area-inset-bottom));
 }

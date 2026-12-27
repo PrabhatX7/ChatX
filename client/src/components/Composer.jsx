@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { fmtDuration, previewOf } from '../util.js';
-import Popover from './Popover.jsx';
 
 const MAX_VOICE_SECONDS = 300;
 const WAVE_POINTS = 40;
@@ -25,6 +24,9 @@ function toWave(samples) {
   return out.map((v) => Math.round((v / peak) * 100));
 }
 
+// Only a mouse-and-keyboard computer puts the cursor in the box by itself. A phone opens its keyboard when you tap the box.
+const AUTOFOCUS = typeof matchMedia === 'function' && matchMedia('(hover: hover) and (pointer: fine)').matches;
+
 export default function Composer({
   imagesOnly = false, // message requests: pictures only (plus text and voice)
   replyTo,
@@ -46,7 +48,6 @@ export default function Composer({
   const [levels, setLevels] = useState([]);
   const fileRef = useRef(null); // photos & videos (or pictures only for message requests)
   const docRef = useRef(null); // documents: sent exactly as they are
-  const [attachMenu, setAttachMenu] = useState(null); // anchor of the 📎 menu
   const areaRef = useRef(null);
   // Files you picked or pasted wait here until you press Send, so nothing goes out by accident.
   const [staged, setStaged] = useState([]); // [{ id, file, doc, url }]
@@ -61,7 +62,7 @@ export default function Composer({
       url: !doc && /^image\//.test(file.type) ? URL.createObjectURL(file) : null,
     }));
     setStaged((cur) => [...cur, ...list].slice(0, 10));
-    areaRef.current?.focus({ preventScroll: true });
+    if (AUTOFOCUS) areaRef.current?.focus({ preventScroll: true });
   }
   function unstage(id) {
     setStaged((cur) => {
@@ -106,7 +107,7 @@ export default function Composer({
 
   // Put the cursor in the message box: when a chat opens, when a reply starts, and when a recording ends.
   useEffect(() => {
-    if (!recording) areaRef.current?.focus({ preventScroll: true });
+    if (AUTOFOCUS && !recording) areaRef.current?.focus({ preventScroll: true });
   }, [focusTick, recording]);
 
   /* ---------- typing signal ---------- */
@@ -366,48 +367,21 @@ export default function Composer({
             />
           )}
           <button
-            className="icon-btn attach"
-            title={imagesOnly ? 'Send a picture' : 'Attach'}
-            aria-label={imagesOnly ? 'Send a picture' : 'Attach'}
-            aria-haspopup={imagesOnly ? undefined : 'menu'}
-            onClick={(e) => {
-              if (imagesOnly) return fileRef.current.click();
-              const a = e.currentTarget;
-              setAttachMenu((cur) => (cur ? null : a));
-            }}
+            className="icon-btn gallery"
+            title="Photos and videos"
+            aria-label="Photos and videos"
+            onClick={() => fileRef.current.click()}
           >
-            📎
+            🖼
           </button>
-          {attachMenu && (
-            <Popover anchor={attachMenu} onClose={() => setAttachMenu(null)} className="menu attach-menu">
-              <button
-                className="menu-item"
-                onClick={() => {
-                  setAttachMenu(null);
-                  fileRef.current.click();
-                }}
-              >
-                <span className="menu-ico">🖼</span>
-                <span className="menu-text">
-                  Photos &amp; videos
-                  <small>Big photos are made smaller</small>
-                </span>
-              </button>
-              <button
-                className="menu-item"
-                onClick={() => {
-                  setAttachMenu(null);
-                  docRef.current.click();
-                }}
-              >
-                <span className="menu-ico">📄</span>
-                <span className="menu-text">
-                  Document
-                  <small>Any file, original quality</small>
-                </span>
-              </button>
-            </Popover>
+          {!imagesOnly && (
+            <button className="icon-btn attach" title="Attach a document" aria-label="Attach a document" onClick={() => docRef.current.click()}>
+              📎
+            </button>
           )}
+          <button className="icon-btn mic" title="Record a voice message" aria-label="Record a voice message" onClick={startRecording}>
+            🎤
+          </button>
           <textarea
             ref={areaRef}
             rows={1}
@@ -446,13 +420,9 @@ export default function Composer({
               }
             }}
           />
-          {text.trim() || staged.length ? (
+          {(text.trim() || staged.length > 0) && (
             <button className="btn send" onClick={submit}>
               {editing ? 'Save' : 'Send'}
-            </button>
-          ) : (
-            <button className="icon-btn mic" title="Record a voice message" aria-label="Record a voice message" onClick={startRecording}>
-              🎤
             </button>
           )}
         </div>

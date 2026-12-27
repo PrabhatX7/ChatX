@@ -334,6 +334,7 @@ export default function MessageBubble({
   onEdit,
   onFileTaken,
   quick,
+  onQuickChange,
   onJump,
   canCall = false,
   onCallBack,
@@ -494,6 +495,7 @@ export default function MessageBubble({
           <EmojiPicker
             mine={myReaction}
             quick={quick}
+            onCustomize={onQuickChange}
             onPick={(emoji) => {
               closeMenu();
               onReact(m, emoji);
@@ -520,6 +522,7 @@ export default function MessageBubble({
           <EmojiPicker
             mine={myReaction}
             quick={quick}
+            onCustomize={onQuickChange}
             onPick={(emoji) => {
               closeMenu();
               onReact(m, emoji);

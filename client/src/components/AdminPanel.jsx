@@ -25,7 +25,6 @@ export default function AdminPanel({
   const [busy, setBusy] = useState(''); // group id, or 'new'
   const [copied, setCopied] = useState('');
   const [editing, setEditing] = useState(null); // { id, value }
-  const [isPrivate, setIsPrivate] = useState(false); // create form: one-to-one code
   const [privateOthers, setPrivateOthers] = useState([]); // approved people who are in no group
   const [choice, setChoice] = useState({}); // pending id -> '' (as requested) | 'none' | group id
   const [opened, setOpened] = useState({}); // request id -> { msg, contact } | { error }
@@ -83,10 +82,18 @@ export default function AdminPanel({
     const name = newName.trim();
     if (!name) return;
     run('new', async () => {
-      const g = await api.createGroup(name, isPrivate);
+      const g = await api.createGroup(name, false);
       setGroups((prev) => [...(prev || []), g]);
       setNewName('');
-      setIsPrivate(false);
+    });
+  }
+
+  // A one-to-one code: no name needed. Whoever signs up or joins with it lands straight in a private chat with you.
+  function createPrivate() {
+    run('new-private', async () => {
+      const n = (groups || []).filter((x) => x.private).length + 1;
+      const g = await api.createGroup(`Private ${n}`, true);
+      setGroups((prev) => [...(prev || []), g]);
     });
   }
 
@@ -244,14 +251,12 @@ export default function AdminPanel({
         <div className="avatar">★</div>
         <div className="head-text">
           <div className="peer-name">Groups &amp; codes</div>
-          <div className="muted small-text">You are the admin</div>
         </div>
       </header>
 
       <div className="admin-body">
         <p className="muted admin-note">
-          Each group has its own code. People who join with it see each other and you. A <strong>private</strong> code
-          makes one-to-one chats with you only. New sign-ups wait below until you approve them.
+          A group code lets people see each other and you. <strong>Private chat</strong> makes a code for a one-to-one chat with you.
         </p>
 
         <AdminExtras />
@@ -348,14 +353,13 @@ export default function AdminPanel({
             placeholder="New group name, e.g. Family"
             aria-label="New group name"
           />
-          <label className="check">
-            <input type="checkbox" checked={isPrivate} onChange={(e) => setIsPrivate(e.target.checked)} />
-            <span>Private (one-to-one with me)</span>
-          </label>
           <button className="btn primary" type="submit" disabled={!newName.trim() || busy === 'new'}>
             Create group
           </button>
         </form>
+        <button className="btn wide private-btn" type="button" onClick={createPrivate} disabled={busy === 'new-private'}>
+          🔒 Private chat
+        </button>
 
         {error && (
           <div className="error" role="alert">

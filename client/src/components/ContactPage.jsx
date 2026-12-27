@@ -158,7 +158,7 @@ export default function ContactPage({ onAuthed, onBack }) {
       <div className="auth-card contact">
         <div className="auth-logo">
           <Logo big />
-          <p className="muted">Message the admin. No account needed.</p>
+          <p className="muted">Message request to admin</p>
         </div>
 
         {waiting ? (
@@ -217,7 +217,6 @@ export default function ContactPage({ onAuthed, onBack }) {
             <button className="btn wide" type="button" onClick={onBack}>
               Back to log in
             </button>
-            <p className="fineprint">🔒 Encrypted on this device. Only the admin can read it.</p>
           </form>
         )}
       </div>

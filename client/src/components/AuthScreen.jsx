@@ -139,9 +139,8 @@ export default function AuthScreen({ onAuthed, onContact }) {
           {busy ? status || 'Working…' : signup ? 'Create account' : 'Log in'}
         </button>
 
-        <div className="or-line"><span>or</span></div>
         <button type="button" className="request-btn" onClick={onContact}>
-          ✉ Send a message request<small>No account needed. Write to the admin.</small>
+          ✉ Send message request
         </button>
 
         <p className="fineprint">🔒 Your password never leaves this device.</p>
